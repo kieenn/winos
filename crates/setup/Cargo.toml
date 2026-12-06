@@ -1,0 +1,21 @@
+[package]
+name = "winos-setup"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "WinOS-Setup"
+path = "src/main.rs"
+
+[dependencies]
+nacre-platform.workspace = true
+
+[dependencies.windows]
+workspace = true
+features = [
+    "Win32_Foundation",
+    "Win32_Security",
+    "Win32_System_Registry",
+    "Win32_UI_WindowsAndMessaging",
+]
