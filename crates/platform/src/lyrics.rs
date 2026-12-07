@@ -3,7 +3,7 @@ use std::path::{Path, PathBuf};
 use std::sync::mpsc::{channel, Receiver, Sender};
 use std::time::{Duration, SystemTime};
 
-const NONE_TTL: Duration = Duration::from_secs(3 * 24 * 3600);
+const NONE_TTL: Duration = Duration::from_secs(2 * 3600);
 const TIMEOUT: Duration = Duration::from_secs(8);
 
 pub struct Request {
@@ -55,6 +55,7 @@ fn http_get(url: &str) -> Option<(i32, String)> {
 }
 
 fn ask_lrclib(t: &Track) -> Result<Option<lrclib::Found>, ()> {
+    let mut last_search = None;
     if let Some(url) = lrclib::get_url(t) {
         match http_get(&url) {
             Some((200, body)) => {
@@ -66,17 +67,56 @@ fn ask_lrclib(t: &Track) -> Result<Option<lrclib::Found>, ()> {
             Some(_) | None => return Err(()),
         }
     }
-    let Some(url) = lrclib::search_url(t) else { return Ok(None) };
-    match http_get(&url) {
-        Some((200, body)) => Ok(lrclib::pick_search(&body, t.duration_s)),
-        Some((404, _)) => Ok(None),
-        _ => Err(()),
+    if let Some(url) = lrclib::search_url(t) {
+        match http_get(&url) {
+            Some((200, body)) => {
+                if let Some(f) = lrclib::pick_search(&body, t.duration_s) {
+                    return Ok(Some(f));
+                }
+                last_search = Some(body);
+            }
+            Some((404, _)) => {}
+            Some(_) | None => return Err(()),
+        }
     }
+    if let Some(url) = lrclib::broad_search_url(t) {
+        match http_get(&url) {
+            Some((200, body)) => {
+                if let Some(f) = lrclib::pick_search_mv(&body, t) {
+                    return Ok(Some(f));
+                }
+            }
+            Some((404, _)) => {}
+            Some(_) | None => return Err(()),
+        }
+    }
+    if let Some(body) = last_search {
+        if let Some(f) = lrclib::pick_search_mv(&body, t) {
+            return Ok(Some(f));
+        }
+    }
+    if !t.artist.trim().is_empty() {
+        if let Some(url) = lrclib::title_search_url(t) {
+            match http_get(&url) {
+                Some((200, body)) => {
+                    if let Some(f) = lrclib::pick_title_match(&body, t) {
+                        return Ok(Some(f));
+                    }
+                }
+                Some((404, _)) => {}
+                Some(_) | None => return Err(()),
+            }
+        }
+    }
+    Ok(None)
 }
 
 fn lookup(dir: &Path, req: &Request) -> Answer {
     let t = &req.track;
     let key = lrclib::cache_key(t);
+    if lrclib::is_non_music(&t.title, &t.artist) {
+        return Answer { key, text: None, source: Source::None };
+    }
     if let Some(s) = local_file(dir, t) {
         return Answer { key, text: Some(s), source: Source::Local };
     }
@@ -99,13 +139,13 @@ fn lookup(dir: &Path, req: &Request) -> Answer {
             let text = f.text();
             let _ = std::fs::create_dir_all(&cache);
             let _ = std::fs::write(&hit, &text);
-            crate::log::line("lirik", &format!("LRCLIB: ditemukan ({} byte)", text.len()));
+            crate::log::line("lirik", &format!("LRCLIB: ditemukan '{}' - '{}' ({} byte)", t.artist, t.title, text.len()));
             Answer { key, text: Some(text), source: Source::Lrclib }
         }
         Ok(None) => {
             let _ = std::fs::create_dir_all(&cache);
             let _ = std::fs::write(&none, b"");
-            crate::log::line("lirik", "LRCLIB: tidak ada");
+            crate::log::line("lirik", &format!("LRCLIB: tidak ada '{}' - '{}' ({:?}s)", t.artist, t.title, t.duration_s));
             Answer { key, text: None, source: Source::None }
         }
         Err(()) => {

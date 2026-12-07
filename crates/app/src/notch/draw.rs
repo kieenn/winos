@@ -52,8 +52,12 @@ impl Painter {
         self.cache.clear();
     }
 
+    pub fn clear(&mut self) {
+        self.cache.clear();
+    }
+
     fn trim(&mut self) {
-        if self.cache.len() > 160 {
+        if self.cache.len() > 48 {
             self.cache.clear();
         }
     }
@@ -63,7 +67,7 @@ impl Painter {
     }
 
     pub fn measure(&self, s: &str, size: f32, weight: i32) -> f32 {
-        text::measure(s, &Style { px: (size * self.dpi).round() as i32, weight }).0 as f32
+        text::measure(s, &Style { px: ((size * self.dpi).round() as i32).max(6), weight }).0 as f32
     }
 
     pub fn place(&self, parent: &ContainerVisual, s: &CompositionDrawingSurface, x: f32, y: f32, w: f32, h: f32, opacity: f32) -> Option<SpriteVisual> {
@@ -92,7 +96,7 @@ impl Painter {
         if s.is_empty() {
             return (0.0, None);
         }
-        let px = (size * self.dpi).round() as i32;
+        let px = ((size * self.dpi).round() as i32).max(6);
         let st = Style { px, weight };
         let (tw, th) = text::measure(s, &st);
         let w = (tw + 2).min(max_w as i32).max(1);
@@ -118,13 +122,13 @@ impl Painter {
         (w as f32, v)
     }
 
-    #[allow(clippy::too_many_arguments)]
+    #[allow(clippy::too_many_arguments, dead_code)]
     pub fn text_soft(&mut self, parent: &ContainerVisual, s: &str, x: f32, y: f32, size: f32, weight: i32, rgb: [u8; 3], opacity: f32, blur: f32) -> Option<SpriteVisual> {
         if s.is_empty() {
             return None;
         }
         let r = blur.round().max(0.0) as usize;
-        let px = (size * self.dpi).round() as i32;
+        let px = ((size * self.dpi).round() as i32).max(6);
         let st = Style { px, weight };
         let (tw, th) = text::measure(s, &st);
         let key = format!("tb|{px}|{weight}|{rgb:?}|{r}|{s}");

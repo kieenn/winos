@@ -650,6 +650,9 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
         }
         WM_VOL_DISMISS => {
             close();
+            if !crate::docktray::forward_dismiss(wp, lp, Some(crate::docktray::ItemKind::Control), None) {
+                crate::menubar::forward_dismiss(wp, lp, None);
+            }
             LRESULT(0)
         }
         _ => unsafe { DefWindowProcW(hwnd, msg, wp, lp) },
@@ -669,6 +672,7 @@ pub fn close() {
         v.popup.hide();
         drop(v);
         crate::docktray::sync_now();
+        nacre_platform::sys::trim_later(8_000);
     }
 }
 

@@ -3,7 +3,7 @@ use windows::Win32::Foundation::HWND;
 use windows::Win32::System::Com::{CoCreateInstance, IPersistFile, CLSCTX_INPROC_SERVER, STGM_READ};
 use windows::Win32::UI::Shell::Common::COMDLG_FILTERSPEC;
 use windows::Win32::UI::Shell::{
-    FileOpenDialog, IFileOpenDialog, IShellLinkW, ShellLink, FOS_FILEMUSTEXIST, FOS_FORCEFILESYSTEM, FOS_PATHMUSTEXIST, FOS_PICKFOLDERS,
+    FileOpenDialog, IFileOpenDialog, IShellLinkW, ShellLink, FOS_ALLOWMULTISELECT, FOS_FILEMUSTEXIST, FOS_FORCEFILESYSTEM, FOS_PATHMUSTEXIST, FOS_PICKFOLDERS,
     SIGDN_FILESYSPATH,
 };
 
@@ -41,6 +41,36 @@ pub fn open_file(title: &str, filters: &[(&str, &str)]) -> Option<String> {
         windows::Win32::System::Com::CoTaskMemFree(Some(name.0 as *const _));
         s
     }
+}
+
+pub fn open_files(title: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    unsafe {
+        let Ok(dlg): windows::core::Result<IFileOpenDialog> = CoCreateInstance(&FileOpenDialog, None, CLSCTX_INPROC_SERVER) else { return out };
+        let Ok(opts) = dlg.GetOptions() else { return out };
+        if dlg.SetOptions(opts | FOS_ALLOWMULTISELECT | FOS_FILEMUSTEXIST | FOS_PATHMUSTEXIST | FOS_FORCEFILESYSTEM).is_err() {
+            return out;
+        }
+        let _ = dlg.SetTitle(&HSTRING::from(title));
+        if dlg.Show(Some(HWND::default())).is_err() {
+            return out;
+        }
+        let Ok(arr) = dlg.GetResults() else { return out };
+        let Ok(n) = arr.GetCount() else { return out };
+        for i in 0..n {
+            if let Ok(item) = arr.GetItemAt(i) {
+                if let Ok(name) = item.GetDisplayName(SIGDN_FILESYSPATH) {
+                    if let Ok(s) = name.to_string() {
+                        if !s.is_empty() {
+                            out.push(s);
+                        }
+                    }
+                    windows::Win32::System::Com::CoTaskMemFree(Some(name.0 as *const _));
+                }
+            }
+        }
+    }
+    out
 }
 
 pub fn resolve_shortcut(path: &str) -> Option<String> {

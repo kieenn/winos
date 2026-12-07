@@ -32,21 +32,25 @@ pub fn register_volpopup(h: HWND) {
     VOLPOP.store(h.0 as isize, Ordering::Relaxed);
 }
 
-fn post_all(msg: u32) {
+fn post_all_w(msg: u32, wp: usize) {
     for h in [HUD.load(Ordering::Relaxed), ISLAND.load(Ordering::Relaxed), DOCKTRAY.load(Ordering::Relaxed), VOLPOP.load(Ordering::Relaxed)] {
         if h != 0 {
             unsafe {
-                let _ = PostMessageW(Some(HWND(h as *mut _)), msg, WPARAM(0), LPARAM(0));
+                let _ = PostMessageW(Some(HWND(h as *mut _)), msg, WPARAM(wp), LPARAM(0));
             }
         }
     }
+}
+
+fn post_all(msg: u32) {
+    post_all_w(msg, 0);
 }
 
 pub fn init() {
     if AUDIO.get().is_some() {
         return;
     }
-    let a = audio::spawn(|| post_all(WM_VOLUME));
+    let a = audio::spawn(|ours| post_all_w(WM_VOLUME, usize::from(ours)));
     let _ = AUDIO.set(a.commands);
     let b = brightness::spawn(|| post_all(WM_BRIGHT));
     let _ = BRIGHT.set(b.commands);

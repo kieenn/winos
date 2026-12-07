@@ -137,7 +137,8 @@ pub fn utc_offset_min() -> i32 {
     -(tz.Bias + dst)
 }
 
-static TRIM_GEN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+static TRIM_DEADLINE: std::sync::Mutex<Option<std::time::Instant>> = std::sync::Mutex::new(None);
+static TRIM_RUNNING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 pub fn trim_memory() {
     use windows::Win32::System::Threading::{GetCurrentProcess, SetProcessWorkingSetSize};
@@ -148,11 +149,39 @@ pub fn trim_memory() {
 
 pub fn trim_later(ms: u64) {
     use std::sync::atomic::Ordering;
-    let gen = TRIM_GEN.fetch_add(1, Ordering::Relaxed) + 1;
-    let _ = std::thread::Builder::new().name("abra-trim".into()).spawn(move || {
-        std::thread::sleep(std::time::Duration::from_millis(ms));
-        if TRIM_GEN.load(Ordering::Relaxed) == gen {
-            trim_memory();
-        }
-    });
+    let target = std::time::Instant::now() + std::time::Duration::from_millis(ms);
+    *TRIM_DEADLINE.lock().unwrap_or_else(|e| e.into_inner()) = Some(target);
+    if !TRIM_RUNNING.swap(true, Ordering::AcqRel) {
+        let _ = std::thread::Builder::new().name("winos-trim".into()).spawn(|| {
+            loop {
+                let d = *TRIM_DEADLINE.lock().unwrap_or_else(|e| e.into_inner());
+                let Some(deadline) = d else {
+                    TRIM_RUNNING.store(false, Ordering::Release);
+                    break;
+                };
+                let now = std::time::Instant::now();
+                if now < deadline {
+                    std::thread::sleep(deadline - now);
+                    continue;
+                }
+                {
+                    let mut g = TRIM_DEADLINE.lock().unwrap_or_else(|e| e.into_inner());
+                    if *g == Some(deadline) {
+                        *g = None;
+                    }
+                }
+                trim_memory();
+                let more = TRIM_DEADLINE.lock().unwrap_or_else(|e| e.into_inner()).is_some();
+                if !more {
+                    TRIM_RUNNING.store(false, Ordering::Release);
+                    if TRIM_DEADLINE.lock().unwrap_or_else(|e| e.into_inner()).is_some()
+                        && !TRIM_RUNNING.swap(true, Ordering::AcqRel)
+                    {
+                        continue;
+                    }
+                    break;
+                }
+            }
+        });
+    }
 }

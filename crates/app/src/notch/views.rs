@@ -17,6 +17,9 @@ pub enum Action {
     Tab(Tab),
     ShelfItem(usize),
     ShelfClear,
+    ShelfPick,
+    ShelfPickSend,
+    ShelfSendAll,
     Zone(usize),
     Settings,
     TimerToggle,
@@ -36,6 +39,7 @@ pub enum Action {
     TodoClear,
     TodoField,
     NextTab,
+    ToggleLyrics,
 }
 
 pub struct Region {
@@ -93,6 +97,7 @@ pub struct Data<'a> {
     pub glance: Vec<(Item, String)>,
     pub media: Option<MediaView<'a>>,
     pub lyrics: LyricsView<'a>,
+    pub lyrics_panel: bool,
     pub shelf: Vec<(&'a str, Option<&'a CompositionDrawingSurface>)>,
     pub drop_zone: Option<usize>,
     pub drop_count: usize,
@@ -227,6 +232,8 @@ pub struct MediaView<'a> {
     pub pos_ms: i64,
     pub dur_ms: i64,
     pub can_seek: bool,
+    pub can_prev: bool,
+    pub can_next: bool,
     pub art: Option<&'a CompositionDrawingSurface>,
     pub tint: Option<[u8; 3]>,
     pub drag: Option<f32>,
@@ -269,28 +276,31 @@ fn prev_button(p: &mut Painter, c: &ContainerVisual, f: Frame, tab: Tab, accent:
     }
     let i = tabs.iter().position(|t| *t == tab).unwrap_or(0);
     let prev = tabs[(i + tabs.len() - 1) % tabs.len()];
-    let d = p.px(22.0);
-    let cx = f.x0 + p.px(18.0);
-    let cy = p.px(48.0) + (f.h - p.px(48.0) - p.px(22.0)) / 2.0;
+    let d = p.px(28.0);
+    let cx = f.x0 + p.px(20.0);
+    let top = p.px(48.0);
+    let cy = top + (f.h - top - p.px(22.0)) / 2.0;
     let n0 = kids(c);
     p.rect(c, cx - d / 2.0, cy - d / 2.0, d, d, d / 2.0, SURFACE);
-    p.rect(c, cx - d / 2.0, cy - d / 2.0, d, d, d / 2.0, rgb(accent, 46));
-    p.sym(c, Sym::ChevronLeft, cx - p.px(0.5), cy, 10.5, WHITE, 0.92);
-    regions.push(Region { x: cx - d / 2.0 - p.px(4.0), y: cy - d / 2.0 - p.px(6.0), w: d + p.px(8.0), h: d + p.px(12.0), action: Action::Tab(prev), vis: group_since(c, n0) });
+    p.rect(c, cx - d / 2.0, cy - d / 2.0, d, d, d / 2.0, rgb(accent, 60));
+    p.sym(c, Sym::ChevronLeft, cx - p.px(0.5), cy, 15.0, WHITE, 0.98);
+    regions.push(Region { x: f.x0, y: cy - d / 2.0 - p.px(6.0), w: (cx + d / 2.0 + p.px(6.0)) - f.x0, h: d + p.px(12.0), action: Action::Tab(prev), vis: group_since(c, n0) });
 }
 
 fn next_button(p: &mut Painter, c: &ContainerVisual, f: Frame, accent: [u8; 3], regions: &mut Vec<Region>) {
     if enabled_tabs().len() <= 1 {
         return;
     }
-    let d = p.px(22.0);
-    let cx = f.x0 + f.w - p.px(18.0);
-    let cy = p.px(48.0) + (f.h - p.px(48.0) - p.px(22.0)) / 2.0;
+    let d = p.px(28.0);
+    let cx = f.x0 + f.w - p.px(20.0);
+    let top = p.px(48.0);
+    let cy = top + (f.h - top - p.px(22.0)) / 2.0;
     let n0 = kids(c);
     p.rect(c, cx - d / 2.0, cy - d / 2.0, d, d, d / 2.0, SURFACE);
-    p.rect(c, cx - d / 2.0, cy - d / 2.0, d, d, d / 2.0, rgb(accent, 46));
-    p.sym(c, Sym::ChevronRight, cx + p.px(0.5), cy, 10.5, WHITE, 0.92);
-    regions.push(Region { x: cx - d / 2.0 - p.px(4.0), y: cy - d / 2.0 - p.px(6.0), w: d + p.px(8.0), h: d + p.px(12.0), action: Action::NextTab, vis: group_since(c, n0) });
+    p.rect(c, cx - d / 2.0, cy - d / 2.0, d, d, d / 2.0, rgb(accent, 60));
+    p.sym(c, Sym::ChevronRight, cx + p.px(0.5), cy, 15.0, WHITE, 0.98);
+    let rx0 = cx - d / 2.0 - p.px(6.0);
+    regions.push(Region { x: rx0, y: cy - d / 2.0 - p.px(6.0), w: (f.x0 + f.w) - rx0, h: d + p.px(12.0), action: Action::NextTab, vis: group_since(c, n0) });
 }
 
 fn tab_accent(t: Tab, d: &Data) -> [u8; 3] {
@@ -354,8 +364,8 @@ fn page_dots(p: &mut Painter, c: &ContainerVisual, f: Frame, cur: Tab, accent: [
     if tabs.len() <= 1 {
         return;
     }
-    let cy = f.h - p.px(9.0);
-    let (dot, long, gap) = (p.px(5.0), p.px(16.0), p.px(5.0));
+    let cy = f.h - p.px(10.5);
+    let (dot, long, gap) = (p.px(5.5), p.px(20.0), p.px(6.0));
     let total: f32 = tabs.iter().map(|t| if *t == cur { long } else { dot }).sum::<f32>() + gap * (tabs.len() as f32 - 1.0);
     let mut x = f.x0 + f.w / 2.0 - total / 2.0;
     for t in tabs {
@@ -384,18 +394,18 @@ pub fn draw(p: &mut Painter, c: &ContainerVisual, look: Look, f: Frame, d: &Data
         View::Compact(Activity::Lyrics) => compact_lyrics(p, c, f, d, live),
         View::Compact(Activity::Shelf) => compact_shelf(p, c, f, d),
         View::Compact(Activity::Download) => compact_download(p, c, f, d),
-        View::Compact(Activity::Player) => compact_player(p, c, f, d, regions, live),
+        View::Compact(Activity::Player) => compact_player(p, c, f, d, live),
         View::Compact(Activity::Pill) => compact_pill(p, c, f, d),
         View::Compact(Activity::Meeting) => compact_meeting(p, c, f, d, regions),
         View::Open(tab) => {
             header(p, c, f, tab, d, regions);
-            let inner = Frame { x0: f.x0 + p.px(24.0), w: f.w - p.px(48.0), ..f };
+            let inner = Frame { x0: f.x0 + p.px(32.0), w: f.w - p.px(64.0), ..f };
             match tab {
                 Tab::Play => play(p, c, inner, d, regions, live),
                 Tab::Shelf if d.qr.is_some() => qr_card(p, c, inner, d, regions),
                 Tab::Shelf if d.quick.is_some() => quick_card(p, c, inner, d, regions),
                 Tab::Shelf if d.send.is_some() => send_card(p, c, inner, d, regions),
-                Tab::Shelf if d.shelf.is_empty() => shelf_empty(p, c, inner),
+                Tab::Shelf if d.shelf.is_empty() => shelf_empty(p, c, inner, d, regions),
                 Tab::Shelf => shelf_tab(p, c, inner, d, regions),
                 Tab::Timer => timer(p, c, inner, d, regions),
                 Tab::Todo => todo_tab(p, c, inner, d, regions),
@@ -475,8 +485,8 @@ fn pill_button(p: &mut Painter, c: &ContainerVisual, label: &str, right: f32, to
 fn quick_card(p: &mut Painter, c: &ContainerVisual, f: Frame, d: &Data, regions: &mut Vec<Region>) {
     use nacre_core::quick::Op;
     let Some(q) = &d.quick else { return };
-    let pad = p.px(14.0);
-    let (top, h) = (p.px(48.0), f.h - p.px(48.0) - pad);
+    let pad = p.px(10.0);
+    let (top, h) = (p.px(48.0), f.h - p.px(48.0) - p.px(22.0));
     let (x0, w) = (f.x0 + pad, f.w - 2.0 * pad);
     card(p, c, x0, top, w, h);
     let cyan = [100u8, 210, 255];
@@ -507,8 +517,8 @@ fn quick_card(p: &mut Painter, c: &ContainerVisual, f: Frame, d: &Data, regions:
 
 fn qr_card(p: &mut Painter, c: &ContainerVisual, f: Frame, d: &Data, regions: &mut Vec<Region>) {
     let Some(q) = &d.qr else { return };
-    let pad = p.px(14.0);
-    let (top, h) = (p.px(48.0), f.h - p.px(48.0) - pad);
+    let pad = p.px(10.0);
+    let (top, h) = (p.px(48.0), f.h - p.px(48.0) - p.px(22.0));
     let (x0, w) = (f.x0 + pad, f.w - 2.0 * pad);
     card(p, c, x0, top, w, h);
     let s = h - p.px(16.0);
@@ -569,8 +579,8 @@ fn compact_meeting(p: &mut Painter, c: &ContainerVisual, f: Frame, d: &Data, reg
 
 fn send_card(p: &mut Painter, c: &ContainerVisual, f: Frame, d: &Data, regions: &mut Vec<Region>) {
     let Some(sv) = &d.send else { return };
-    let pad = p.px(14.0);
-    let (top, h) = (p.px(48.0), f.h - p.px(48.0) - pad);
+    let pad = p.px(10.0);
+    let (top, h) = (p.px(48.0), f.h - p.px(48.0) - p.px(22.0));
     let (x0, w) = (f.x0 + pad, f.w - 2.0 * pad);
     card(p, c, x0, top, w, h);
     let s = h - p.px(16.0);
@@ -612,41 +622,106 @@ fn send_card(p: &mut Painter, c: &ContainerVisual, f: Frame, d: &Data, regions: 
     regions.push(Region { x: bx, y: by, w: bw, h: bh, action: Action::SendDone, vis: None });
 }
 
+fn shelf_shell(p: &Painter, c: &ContainerVisual, x0: f32, top: f32, w: f32, h: f32) {
+    let b = p.px(1.0).max(1.0);
+    p.rect(c, x0, top, w, h, p.px(18.0), rgb(ORANGE, 50));
+    p.rect(c, x0 + b, top + b, w - 2.0 * b, h - 2.0 * b, p.px(17.0), Color { A: 255, R: 16, G: 16, B: 20 });
+    let sw = w * 0.46;
+    let sh = p.px(1.2).max(1.0);
+    p.rect(c, x0 + (w - sw) / 2.0, top + b, sw, sh, sh / 2.0, rgb(ORANGE, 80));
+}
+
 fn shelf_tab(p: &mut Painter, c: &ContainerVisual, f: Frame, d: &Data, regions: &mut Vec<Region>) {
-    let pad = p.px(14.0);
-    let (top, h) = (p.px(48.0), f.h - p.px(48.0) - pad);
+    let pad = p.px(10.0);
+    let (top, h) = (p.px(48.0), f.h - p.px(48.0) - p.px(22.0));
     let (x0, w) = (f.x0 + pad, f.w - 2.0 * pad);
-    card(p, c, x0, top, w, h);
-    p.text(c, &count_text(d.shelf.len()), x0 + p.px(14.0), top + p.px(9.0), 11.5, 600, WHITE, 0.5, Anchor::Left, w / 2.0);
-    let clear = tr("Kosongkan");
-    let cw = p.measure(clear, 11.5, 600) + p.px(4.0);
-    let accent = crate::prefs::accent();
-    p.text(c, clear, x0 + w - p.px(14.0), top + p.px(9.0), 11.5, 600, accent, 0.95, Anchor::Right, cw + 4.0);
-    regions.push(Region { x: x0 + w - p.px(14.0) - cw - p.px(6.0), y: top + p.px(2.0), w: cw + p.px(12.0), h: p.px(24.0), action: Action::ShelfClear, vis: None });
-    let (tw, th, gap) = (p.px(96.0), p.px(78.0), p.px(8.0));
-    let ty = top + p.px(28.0);
-    let max = ((w - p.px(20.0) + gap) / (tw + gap)).floor().max(1.0) as usize;
+    shelf_shell(p, c, x0, top, w, h);
+
+    let cy_bar = top + p.px(21.0);
+    let inset = p.px(12.0);
+    let cnt = count_text(d.shelf.len());
+    let (cw_cnt, ch_cnt) = (p.measure(&cnt, 10.5, 700) + p.px(18.0), p.px(20.0));
+    p.rect(c, x0 + inset, cy_bar - ch_cnt / 2.0, cw_cnt, ch_cnt, ch_cnt / 2.0, rgb(ORANGE, 32));
+    let cth = p.px(10.5) * 1.3;
+    p.text(c, &cnt, x0 + inset + cw_cnt / 2.0, cy_bar - cth / 2.0, 10.5, 700, ORANGE, 0.96, Anchor::Center, cw_cnt);
+
+    let bh = p.px(21.0);
+    let gap_btn = p.px(5.0);
+    let mut rx = x0 + w - inset;
+
+    {
+        let clear = tr("Kosongkan");
+        let cw = p.measure(clear, 10.5, 600) + p.px(16.0);
+        let bx = rx - cw;
+        let n0 = kids(c);
+        p.rect(c, bx, cy_bar - bh / 2.0, cw, bh, bh / 2.0, white(20));
+        let th = p.px(10.5) * 1.3;
+        p.text(c, clear, bx + cw / 2.0, cy_bar - th / 2.0, 10.5, 600, WHITE, 0.82, Anchor::Center, cw);
+        regions.push(Region { x: bx, y: cy_bar - bh / 2.0 - p.px(3.0), w: cw, h: bh + p.px(6.0), action: Action::ShelfClear, vis: group_since(c, n0) });
+        rx = bx - gap_btn;
+    }
+
+    if d.send_zone {
+        let send_lbl = localized("Kirim", "Send", "Enviar");
+        let bw = p.measure(send_lbl, 10.5, 600) + p.px(26.0);
+        let bx = rx - bw;
+        let n0 = kids(c);
+        p.rect(c, bx, cy_bar - bh / 2.0, bw, bh, bh / 2.0, rgb(ORANGE, 46));
+        p.sym(c, Sym::ArrowUp, bx + p.px(11.0), cy_bar, 9.0, ORANGE, 0.98);
+        let th = p.px(10.5) * 1.3;
+        p.text(c, send_lbl, bx + p.px(19.0), cy_bar - th / 2.0, 10.5, 600, ORANGE, 0.98, Anchor::Left, bw);
+        regions.push(Region { x: bx, y: cy_bar - bh / 2.0 - p.px(3.0), w: bw, h: bh + p.px(6.0), action: Action::ShelfSendAll, vis: group_since(c, n0) });
+        rx = bx - gap_btn;
+    }
+
+    {
+        let bw = bh;
+        let bx = rx - bw;
+        let n0 = kids(c);
+        p.rect(c, bx, cy_bar - bh / 2.0, bw, bh, bh / 2.0, white(24));
+        p.sym(c, Sym::Plus, bx + bw / 2.0, cy_bar, 9.5, WHITE, 0.95);
+        regions.push(Region { x: bx, y: cy_bar - bh / 2.0 - p.px(3.0), w: bw, h: bh + p.px(6.0), action: Action::ShelfPick, vis: group_since(c, n0) });
+    }
+
+    let hair_h = p.px(1.0).max(1.0);
+    p.rect(c, x0 + inset, top + p.px(37.0), w - 2.0 * inset, hair_h, 0.0, white(16));
+
+    let (ty, th, gap) = (top + p.px(44.0), p.px(82.0), p.px(8.0));
+    let avail = w - 2.0 * inset;
+    let max = ((avail + gap) / (p.px(80.0) + gap)).floor().max(1.0) as usize;
+    let tw = (avail - (max as f32 - 1.0) * gap) / max as f32;
     let extra = d.shelf.len().saturating_sub(max);
+    let b_tile = p.px(1.0).max(1.0);
     for (i, (name, icon)) in d.shelf.iter().take(max).enumerate() {
-        let x = x0 + p.px(10.0) + i as f32 * (tw + gap);
+        let x = x0 + inset + i as f32 * (tw + gap);
         if extra > 0 && i == max - 1 {
-            p.rect(c, x, ty, tw, th, p.px(14.0), white(14));
-            let t = p.px(13.0) * 1.3;
-            p.text(c, &format!("+{}", extra + 1), x + tw / 2.0, ty + th / 2.0 - t / 2.0, 13.0, 600, WHITE, 0.7, Anchor::Center, tw);
+            p.rect(c, x, ty, tw, th, p.px(13.0), rgb(ORANGE, 80));
+            p.rect(c, x + b_tile, ty + b_tile, tw - 2.0 * b_tile, th - 2.0 * b_tile, p.px(12.0), rgb(ORANGE, 28));
+            let t = p.px(15.0) * 1.3;
+            p.text(c, &format!("+{}", extra + 1), x + tw / 2.0, ty + th / 2.0 - t / 2.0, 15.0, 700, ORANGE, 0.96, Anchor::Center, tw);
             break;
         }
         let n0 = kids(c);
-        let isz = p.px(40.0);
+        p.rect(c, x, ty, tw, th, p.px(13.0), white(20));
+        p.rect(c, x + b_tile, ty + b_tile, tw - 2.0 * b_tile, th - 2.0 * b_tile, p.px(12.0), Color { A: 255, R: 26, G: 26, B: 31 });
+        let isz = p.px(38.0);
+        let iy = ty + p.px(11.0);
         match icon {
             Some(s) => {
-                p.image(c, s, x + (tw - isz) / 2.0, ty + p.px(6.0), isz, isz, p.px(6.0));
+                p.image(c, s, x + (tw - isz) / 2.0, iy, isz, isz, p.px(8.0));
             }
-            None => p.sym(c, Sym::Folder, x + tw / 2.0, ty + p.px(26.0), 26.0, WHITE, 0.7),
+            None => {
+                p.rect(c, x + (tw - isz) / 2.0, iy, isz, isz, p.px(10.0), rgb(ORANGE, 30));
+                p.sym(c, Sym::Folder, x + tw / 2.0, iy + isz / 2.0, 21.0, ORANGE, 0.92);
+            }
         }
-        let shown = p.fit(name, 11.0, 500, tw - p.px(8.0));
-        p.text(c, &shown, x + tw / 2.0, ty + p.px(52.0), 11.0, 500, WHITE, 0.9, Anchor::Center, tw - p.px(6.0));
+        let shown = p.fit(name, 10.5, 600, tw - p.px(12.0));
+        p.text(c, &shown, x + tw / 2.0, ty + p.px(56.0), 10.5, 600, WHITE, 0.92, Anchor::Center, tw - p.px(10.0));
         regions.push(Region { x, y: ty, w: tw, h: th, action: Action::ShelfItem(i), vis: group_since(c, n0) });
     }
+
+    let hint = localized("Klik buka \u{00B7} Klik kanan opsi", "Click to open \u{00B7} Right-click options", "Clic abrir \u{00B7} Clic derecho opciones");
+    p.text(c, hint, x0 + w / 2.0, top + h - p.px(17.0), 9.5, 500, WHITE, 0.36, Anchor::Center, w - p.px(20.0));
 }
 
 fn compact_timer(p: &mut Painter, c: &ContainerVisual, f: Frame, d: &Data, urgent: bool) {
@@ -679,60 +754,94 @@ fn compact_lyrics(p: &mut Painter, c: &ContainerVisual, f: Frame, d: &Data, live
     if line.is_empty() || line == "\u{266A}" {
         return;
     }
-    let left = f.x0 + p.px(12.0 + 20.0 + 10.0);
-    let right = f.x0 + f.w - p.px(14.0 + 27.0 + 10.0);
+    let island = crate::prefs::get().notch_island;
+    let left = f.x0 + p.px(if island { 6.0 + 28.0 + 8.0 } else { 11.0 + 28.0 + 9.0 });
+    let right = f.x0 + f.w - p.px(if island { 14.0 + 30.0 + 8.0 } else { 13.0 + 32.0 + 9.0 });
     let max = (right - left).max(p.px(20.0));
-    let shown = p.fit(&line, 13.0, 600, max);
-    let th = p.px(13.0) * 1.3;
-    let (_, v) = p.text_v(c, &shown, (left + right) / 2.0, f.h / 2.0 - th / 2.0, 13.0, 600, WHITE, 1.0, Anchor::Center, max + p.px(2.0));
+    let fs = if island { 13.0 } else { 13.5 };
+    let shown = p.fit(&line, fs, 600, max);
+    let th = p.px(fs) * 1.3;
+    let (_, v) = p.text_v(c, &shown, (left + right) / 2.0, f.h / 2.0 - th / 2.0, fs, 600, WHITE, 1.0, Anchor::Center, max + p.px(2.0));
     live.lyric = v;
 }
 
-fn compact_player(p: &mut Painter, c: &ContainerVisual, f: Frame, d: &Data, regions: &mut Vec<Region>, live: &mut Live) {
+fn compact_player(p: &mut Painter, c: &ContainerVisual, f: Frame, d: &Data, live: &mut Live) {
     let Some(m) = &d.media else { return };
-    let a = p.px(52.0);
-    let (ax, ay) = (f.x0 + p.px(22.0), p.px(10.0));
+    let island = crate::prefs::get().notch_island;
+    let (a, ax_off, art_r, note_sz) = if island {
+        (p.px(28.0), p.px(6.0), p.px(14.0), 15.0)
+    } else {
+        (p.px(28.0), p.px(11.0), p.px(7.5), 15.0)
+    };
+    let cy = f.h / 2.0;
+    let (ax, ay) = (f.x0 + ax_off, cy - a / 2.0);
     match m.art {
         Some(s) => {
-            p.image(c, s, ax, ay, a, a, p.px(12.0));
+            p.image(c, s, ax, ay, a, a, art_r);
         }
         None => {
-            p.rect(c, ax, ay, a, a, p.px(12.0), white(36));
-            p.sym(c, Sym::Note, ax + a / 2.0, ay + a / 2.0, 20.0, WHITE, 0.7);
+            p.rect(c, ax, ay, a, a, art_r, white(36));
+            p.sym(c, Sym::Note, ax + a / 2.0, ay + a / 2.0, note_sz, WHITE, 0.80);
         }
     }
-    let (cx0, cy, step, hit) = (ax + a / 2.0, ay + a + p.px(17.0), p.px(24.0), p.px(24.0));
-    let buttons = [(Action::Prev, Sym::Backward, 12.0), (Action::PlayPause, if m.playing { Sym::Pause } else { Sym::Play }, 14.0), (Action::Next, Sym::Forward, 12.0)];
-    for (i, (act, sym, size)) in buttons.into_iter().enumerate() {
-        let cx = cx0 + (i as f32 - 1.0) * step;
-        let n0 = kids(c);
-        p.sym(c, sym, cx, cy, size, WHITE, 0.95);
-        regions.push(Region { x: cx - hit / 2.0, y: cy - hit / 2.0, w: hit, h: hit, action: act, vis: group_since(c, n0) });
-    }
-    let lx = ax + a + p.px(28.0);
-    let lw = f.x0 + f.w - p.px(22.0) - lx;
-    let synced = d.lyrics.lines.is_some_and(|l| l.synced);
-    if synced {
-        lyrics_flow(p, c, lx, p.px(6.0), lw, f.h - p.px(12.0), d, live, Flow { size: 16.0, pad: 0.0, anchor: 0.36, card: false });
+    let lx = ax + a + p.px(9.0);
+    let weights = [0.45f32, 0.85, 1.0, 0.72, 0.48];
+    let (bw, bgap, bh_max) = if island {
+        (p.px(2.6), p.px(2.2), p.px(17.0))
     } else {
-        let th = p.px(16.0) * 1.3;
-        let cy = f.h / 2.0;
-        p.text(c, &p.fit(m.title, 16.0, 700, lw), lx, cy - th, 16.0, 700, WHITE, 1.0, Anchor::Left, lw + p.px(4.0));
-        p.text(c, &p.fit(m.artist, 13.0, 500, lw), lx, cy + p.px(2.0), 13.0, 500, WHITE, 0.6, Anchor::Left, lw + p.px(4.0));
+        (p.px(2.6), p.px(2.2), p.px(18.0))
+    };
+    let wx = f.x0 + f.w - p.px(if island { 14.0 } else { 13.0 }) - (5.0 * bw + 4.0 * bgap);
+    let glow = accent_or(m.tint);
+    let wcol = Color { A: if m.playing { 235 } else { 135 }, R: glow[0], G: glow[1], B: glow[2] };
+    let init_sy = if m.playing { 0.55 } else { 0.30 };
+    live.vis = nacre_core::theme::VisStyle::Bars;
+    for (i, w) in weights.iter().enumerate() {
+        let bh = (bh_max * w).max(p.px(4.0));
+        if let Some(v) = p.rect(c, wx + i as f32 * (bw + bgap), cy - bh / 2.0, bw, bh, bw / 2.0, wcol) {
+            let _ = v.SetCenterPoint(Vector3 { X: bw / 2.0, Y: bh / 2.0, Z: 0.0 });
+            let _ = v.SetScale(Vector3 { X: 1.0, Y: init_sy, Z: 1.0 });
+            live.bars.push(v);
+        }
+    }
+    let lw = (wx - p.px(9.0) - lx).max(p.px(36.0));
+    let fs = if island { 13.0 } else { 13.5 };
+    let th = p.px(fs) * 1.3;
+    let ty = cy - th / 2.0;
+    let sub_lyric = if crate::prefs::get().lyrics_compact {
+        d.lyrics
+            .lines
+            .filter(|l| l.synced)
+            .and_then(|l| l.index_at(d.lyrics.pos_ms).and_then(|i| l.lines.get(i)))
+            .map(|ln| ln.text.trim())
+            .filter(|t| !t.is_empty())
+    } else {
+        None
+    };
+    if let Some(line) = sub_lyric {
+        let (_, v) = p.text_v(c, &p.fit(line, fs, 600, lw), lx, ty, fs, 600, WHITE, 0.96, Anchor::Left, lw + p.px(2.0));
+        live.lyric = v;
+    } else {
+        p.text(c, &p.fit(m.title, fs, 600, lw), lx, ty, fs, 600, WHITE, 0.96, Anchor::Left, lw + p.px(2.0));
     }
 }
 
 fn compact_music(p: &mut Painter, c: &ContainerVisual, f: Frame, d: &Data, live: &mut Live, row_h: f32) {
     let Some(m) = &d.media else { return };
+    let island = crate::prefs::get().notch_island;
     let cy = row_h / 2.0;
-    let a = p.px(20.0);
+    let (a, ax_off, art_r, note_sz) = if island {
+        (p.px(28.0), p.px(6.0), p.px(14.0), 15.0)
+    } else {
+        (p.px(28.0), p.px(11.0), p.px(7.5), 15.0)
+    };
     match m.art {
         Some(s) => {
-            p.image(c, s, f.x0 + p.px(12.0), cy - a / 2.0, a, a, p.px(6.0));
+            p.image(c, s, f.x0 + ax_off, cy - a / 2.0, a, a, art_r);
         }
         None => {
-            p.rect(c, f.x0 + p.px(12.0), cy - a / 2.0, a, a, p.px(6.0), white(40));
-            p.sym(c, Sym::Note, f.x0 + p.px(12.0) + a / 2.0, cy, 12.0, WHITE, 0.8);
+            p.rect(c, f.x0 + ax_off, cy - a / 2.0, a, a, art_r, white(40));
+            p.sym(c, Sym::Note, f.x0 + ax_off + a / 2.0, cy, note_sz, WHITE, 0.8);
         }
     }
     let rgb = accent_or(m.tint);
@@ -741,13 +850,17 @@ fn compact_music(p: &mut Painter, c: &ContainerVisual, f: Frame, d: &Data, live:
     let square = prefs.preset == nacre_core::theme::Preset::Pixel;
     live.vis = style;
     let n = style.count();
-    let (bw, gap, bh) = match style {
-        nacre_core::theme::VisStyle::Bars => (p.px(3.0), p.px(3.0), p.px(14.0)),
-        nacre_core::theme::VisStyle::Spectrum => (p.px(1.6), p.px(0.8), p.px(14.0)),
-        nacre_core::theme::VisStyle::Wave => (p.px(1.0), p.px(0.5), p.px(15.0)),
-        nacre_core::theme::VisStyle::Dots => (p.px(3.6), p.px(1.2), p.px(3.6)),
+    let (bw, gap, bh) = match (island, style) {
+        (true, nacre_core::theme::VisStyle::Bars) => (p.px(3.2), p.px(2.8), p.px(17.0)),
+        (true, nacre_core::theme::VisStyle::Spectrum) => (p.px(1.8), p.px(0.9), p.px(17.0)),
+        (true, nacre_core::theme::VisStyle::Wave) => (p.px(1.1), p.px(0.5), p.px(17.5)),
+        (true, nacre_core::theme::VisStyle::Dots) => (p.px(3.8), p.px(1.2), p.px(3.8)),
+        (false, nacre_core::theme::VisStyle::Bars) => (p.px(3.2), p.px(3.0), p.px(18.0)),
+        (false, nacre_core::theme::VisStyle::Spectrum) => (p.px(1.9), p.px(0.9), p.px(18.0)),
+        (false, nacre_core::theme::VisStyle::Wave) => (p.px(1.1), p.px(0.5), p.px(18.5)),
+        (false, nacre_core::theme::VisStyle::Dots) => (p.px(4.0), p.px(1.2), p.px(4.0)),
     };
-    let right = f.x0 + f.w - p.px(14.0);
+    let right = f.x0 + f.w - p.px(if island { 14.0 } else { 13.0 });
     let x0 = right - n as f32 * bw - (n as f32 - 1.0) * gap;
     let radius = if square { 0.0 } else { bw / 2.0 };
     for i in 0..n {
@@ -766,80 +879,85 @@ fn mmss(ms: i64) -> String {
 }
 
 #[allow(clippy::too_many_arguments)]
-fn music_card(p: &mut Painter, c: &ContainerVisual, x: f32, y: f32, w: f32, h: f32, m: &MediaView, regions: &mut Vec<Region>) {
-    let alcove = w >= p.px(250.0);
+fn music_card(p: &mut Painter, c: &ContainerVisual, x: f32, y: f32, w: f32, h: f32, m: &MediaView, regions: &mut Vec<Region>, live: &mut Live) {
     let tint = m.tint;
-    if !alcove {
-        let bg = match tint {
-            Some(t) => Color { A: 48, R: t[0], G: t[1], B: t[2] },
-            None => white(18),
-        };
-        surface(p, c, x, y, w, h, p.px(18.0));
-        p.rect(c, x, y, w, h, p.px(18.0), bg);
-    }
-    let pad = if alcove { p.px(10.0) } else { p.px(14.0) };
-    let art = if alcove { p.px(52.0) } else { p.px(64.0) };
-    let (ax, ay) = (x + pad, y + if alcove { p.px(4.0) } else { pad });
+    let pad = p.px(10.0);
+    let art = p.px(58.0);
+    let (ax, ay) = (x + pad, y + p.px(4.0));
     let glow = accent_or(tint);
-    p.rect(c, ax - p.px(3.0), ay - p.px(1.5), art + p.px(6.0), art + p.px(6.0), p.px(14.0), Color { A: if alcove { 40 } else { 60 }, R: glow[0], G: glow[1], B: glow[2] });
+    p.rect(c, ax - p.px(3.0), ay - p.px(1.5), art + p.px(6.0), art + p.px(6.0), p.px(15.0), Color { A: 42, R: glow[0], G: glow[1], B: glow[2] });
     match m.art {
         Some(s) => {
-            p.image(c, s, ax, ay, art, art, p.px(if alcove { 11.0 } else { 14.0 }));
+            p.image(c, s, ax, ay, art, art, p.px(13.0));
         }
         None => {
-            p.rect(c, ax, ay, art, art, p.px(if alcove { 11.0 } else { 14.0 }), white(40));
-            p.sym(c, Sym::Note, ax + art / 2.0, ay + art / 2.0, 22.0, WHITE, 0.8);
+            p.rect(c, ax, ay, art, art, p.px(13.0), white(40));
+            p.sym(c, Sym::Note, ax + art / 2.0, ay + art / 2.0, 24.0, WHITE, 0.82);
         }
     }
     let tx = ax + art + p.px(12.0);
-    let wave_w = if alcove { p.px(26.0) } else { 0.0 };
-    let tw = x + w - pad - wave_w - tx;
-    let title = p.fit(m.title, 13.5, 600, tw);
-    p.text(c, &title, tx, ay + p.px(if alcove { 6.0 } else { 10.0 }), 13.5, 600, WHITE, 1.0, Anchor::Left, tw + 2.0);
-    let artist = p.fit(m.artist, 12.0, 400, tw);
-    p.text(c, &artist, tx, ay + p.px(if alcove { 26.0 } else { 30.0 }), 12.0, 400, WHITE, 0.62, Anchor::Left, tw + 2.0);
-    if alcove {
-        let heights = [0.45f32, 0.85, 1.0, 0.7, 0.5];
-        let (bw, bgap, bh_max) = (p.px(2.2), p.px(2.0), p.px(16.0));
-        let wx = x + w - pad - heights.len() as f32 * bw - (heights.len() as f32 - 1.0) * bgap;
-        let wcy = ay + art / 2.0;
-        for (i, hf) in heights.iter().enumerate() {
-            let bh = bh_max * hf;
-            p.rect(c, wx + i as f32 * (bw + bgap), wcy - bh / 2.0, bw, bh, bw / 2.0, Color { A: 210, R: glow[0], G: glow[1], B: glow[2] });
+    let wave_w = p.px(32.0);
+    let tw = (x + w - pad - wave_w - tx).max(p.px(40.0));
+    let title = p.fit(m.title, 15.5, 700, tw);
+    p.text(c, &title, tx, ay + p.px(8.0), 15.5, 700, WHITE, 1.0, Anchor::Left, tw + 2.0);
+    let artist = p.fit(m.artist, 13.0, 400, tw);
+    p.text(c, &artist, tx, ay + p.px(32.0), 13.0, 400, WHITE, 0.66, Anchor::Left, tw + 2.0);
+
+    let weights = [0.48f32, 0.85, 1.0, 0.78, 0.50];
+    let (bw, bgap, bh_max) = (p.px(2.6), p.px(2.2), p.px(20.0));
+    let wx = x + w - pad - weights.len() as f32 * bw - (weights.len() as f32 - 1.0) * bgap;
+    let wcy = ay + art / 2.0;
+    live.vis = nacre_core::theme::VisStyle::Bars;
+    let wcol = Color { A: 235, R: glow[0], G: glow[1], B: glow[2] };
+    for (i, &wf) in weights.iter().enumerate() {
+        let bh = bh_max * wf;
+        if let Some(v) = p.rect(c, wx + i as f32 * (bw + bgap), wcy - bh / 2.0, bw, bh, bw / 2.0, wcol) {
+            let _ = v.SetCenterPoint(Vector3 { X: bw / 2.0, Y: bh / 2.0, Z: 0.0 });
+            let _ = v.SetScale(Vector3 { X: 1.0, Y: 0.55, Z: 1.0 });
+            live.bars.push(v);
         }
     }
 
     let (sx, sw) = (x + pad, w - 2.0 * pad);
-    let sy = ay + art + p.px(if alcove { 14.0 } else { 14.0 });
-    let th = p.px(4.5);
+    let sy = ay + art + p.px(18.0);
+    let th = p.px(5.5);
     let frac = m.drag.unwrap_or(if m.dur_ms > 0 { m.pos_ms as f32 / m.dur_ms as f32 } else { 0.0 }).clamp(0.0, 1.0);
     p.rect(c, sx, sy - th / 2.0, sw, th, th / 2.0, white(52));
-    p.rect(c, sx, sy - th / 2.0, (sw * frac).max(th), th, th / 2.0, white(236));
-    let kx = sx + sw * frac;
-    if m.drag.is_some() {
-        let (kw, kh) = (p.px(28.0), p.px(18.0));
-        p.rect(c, kx - kw / 2.0, sy - kh / 2.0, kw, kh, kh / 2.0, white(125));
-        p.rect(c, kx - kw / 2.0 + p.px(1.5), sy - kh / 2.0 + p.px(1.5), kw - p.px(3.0), kh - p.px(3.0), (kh - p.px(3.0)) / 2.0, white(40));
-    } else {
-        let (kw, kh) = (p.px(16.0), p.px(11.0));
-        p.rect(c, kx - kw / 2.0, sy - kh / 2.0, kw, kh, kh / 2.0, white(250));
-    }
+    p.rect(c, sx, sy - th / 2.0, (sw * frac).max(th), th, th / 2.0, white(240));
     if m.can_seek && m.dur_ms > 0 {
-        regions.push(Region { x: sx - p.px(6.0), y: sy - p.px(12.0), w: sw + p.px(12.0), h: p.px(24.0), action: Action::Seek(sx, sw), vis: None });
+        let kx = sx + sw * frac;
+        if m.drag.is_some() {
+            let (kw, kh) = (p.px(28.0), p.px(18.0));
+            p.rect(c, kx - kw / 2.0, sy - kh / 2.0, kw, kh, kh / 2.0, white(125));
+            p.rect(c, kx - kw / 2.0 + p.px(1.5), sy - kh / 2.0 + p.px(1.5), kw - p.px(3.0), kh - p.px(3.0), (kh - p.px(3.0)) / 2.0, white(40));
+        } else {
+            let (kw, kh) = (p.px(18.0), p.px(12.0));
+            p.rect(c, kx - kw / 2.0, sy - kh / 2.0, kw, kh, kh / 2.0, white(252));
+        }
+        regions.push(Region { x: sx - p.px(6.0), y: sy - p.px(13.0), w: sw + p.px(12.0), h: p.px(26.0), action: Action::Seek(sx, sw), vis: None });
     }
     let pos = if let Some(fr) = m.drag { (m.dur_ms as f32 * fr) as i64 } else { m.pos_ms };
-    let ty = sy + p.px(8.0);
-    p.text(c, &mmss(pos), sx, ty, 10.5, 500, WHITE, 0.55, Anchor::Left, sw / 2.0);
-    p.text(c, &format!("-{}", mmss(m.dur_ms - pos)), sx + sw, ty, 10.5, 500, WHITE, 0.55, Anchor::Right, sw / 2.0);
+    let ty = sy + p.px(9.5);
+    p.text(c, &mmss(pos), sx, ty, 11.5, 500, WHITE, 0.65, Anchor::Left, sw / 2.0);
+    p.text(c, &format!("-{}", mmss((m.dur_ms - pos).max(0))), sx + sw, ty, 11.5, 500, WHITE, 0.65, Anchor::Right, sw / 2.0);
 
-    let cy = y + h - p.px(if alcove { 18.0 } else { 20.0 });
+    let cy = y + h - p.px(22.0);
     let cx = x + w / 2.0;
-    let gap = p.px(48.0);
-    let items = [(Sym::Backward, cx - gap, 17.0, Action::Prev), (if m.playing { Sym::Pause } else { Sym::Play }, cx, 22.0, Action::PlayPause), (Sym::Forward, cx + gap, 17.0, Action::Next)];
+    let gap = p.px(62.0);
+    let items = [
+        (Sym::Backward, cx - gap, 28.0, Action::Prev),
+        (if m.playing { Sym::Pause } else { Sym::Play }, cx, 36.0, Action::PlayPause),
+        (Sym::Forward, cx + gap, 28.0, Action::Next),
+    ];
     for (s, bx, size, a) in items {
+        let op = match a {
+            Action::Prev if !m.can_prev => 0.45,
+            Action::Next if !m.can_next => 0.45,
+            _ => 0.98,
+        };
         let n0 = kids(c);
-        p.sym(c, s, bx, cy, size, WHITE, 0.95);
-        regions.push(Region { x: bx - p.px(20.0), y: cy - p.px(16.0), w: p.px(40.0), h: p.px(32.0), action: a, vis: group_since(c, n0) });
+        p.sym(c, s, bx, cy, size, WHITE, op);
+        regions.push(Region { x: bx - p.px(27.0), y: cy - p.px(21.0), w: p.px(54.0), h: p.px(42.0), action: a, vis: group_since(c, n0) });
     }
 }
 
@@ -1192,50 +1310,81 @@ fn compact_charging(p: &mut Painter, c: &ContainerVisual, f: Frame, d: &Data) {
 }
 
 fn header(p: &mut Painter, c: &ContainerVisual, f: Frame, cur: Tab, d: &Data, regions: &mut Vec<Region>) {
-    let cy = p.px(25.0);
+    let cy = p.px(27.0);
     let accent = tab_accent(cur, d);
     let (a, b) = tab_title(cur);
     let x = f.x0 + p.px(20.0);
-    let th = p.px(15.0) * 1.3;
-    let aw = p.measure(a, 15.0, 700);
-    p.text(c, a, x, cy - th / 2.0, 15.0, 700, WHITE, 1.0, Anchor::Left, aw + p.px(4.0));
-    p.text(c, b, x + aw + p.px(5.0), cy - th / 2.0, 15.0, 700, accent, 1.0, Anchor::Left, p.px(160.0));
+    let th = p.px(16.0) * 1.3;
+    let aw = p.measure(a, 16.0, 700);
+    let bw_title = p.measure(b, 16.0, 700);
+    p.text(c, a, x, cy - th / 2.0, 16.0, 700, WHITE, 1.0, Anchor::Left, aw + p.px(4.0));
+    p.text(c, b, x + aw + p.px(5.0), cy - th / 2.0, 16.0, 700, accent, 1.0, Anchor::Left, bw_title + p.px(6.0));
+    let title_end = x + aw + p.px(5.0) + bw_title;
+
+    let gx = f.x0 + f.w - p.px(28.0);
+    let n0 = kids(c);
+    p.sym(c, Sym::Gear, gx, cy, 19.5, WHITE, 0.84);
+    regions.push(Region { x: gx - p.px(18.0), y: cy - p.px(17.0), w: p.px(36.0), h: p.px(34.0), action: Action::Settings, vis: group_since(c, n0) });
+
+    let mut right_edge = gx - p.px(21.0);
+    if let Some((pct, charging)) = d.battery {
+        let label = if charging { format!("\u{26A1}{pct}%") } else { format!("{pct}%") };
+        let bw = p.measure(&label, 12.5, 600);
+        let lh = p.px(12.5) * 1.3;
+        p.text(c, &label, right_edge, cy - lh / 2.0, 12.5, 600, if charging { GREEN } else { WHITE }, 0.82, Anchor::Right, bw + p.px(6.0));
+        right_edge -= bw + p.px(10.0);
+    }
+
+    if cur == Tab::Play {
+        let (pw, ph) = (p.px(34.0), p.px(28.0));
+        let px0 = right_edge - pw;
+        let n1 = kids(c);
+        let has_lyr = d.lyrics.lines.is_some();
+        let fill = if d.lyrics_panel {
+            rgb(accent, 215)
+        } else if has_lyr {
+            rgb(accent, 76)
+        } else {
+            white(32)
+        };
+        p.rect(c, px0, cy - ph / 2.0, pw, ph, ph / 2.0, fill);
+        p.sym(c, Sym::Note, px0 + pw / 2.0, cy, 18.0, WHITE, if d.lyrics_panel || has_lyr { 1.0 } else { 0.82 });
+        if has_lyr && !d.lyrics_panel {
+            let dot = p.px(4.5);
+            p.rect(c, px0 + pw - dot, cy - ph / 2.0, dot, dot, dot / 2.0, rgb(accent, 255));
+        }
+        regions.push(Region { x: px0 - p.px(4.0), y: cy - p.px(17.0), w: pw + p.px(8.0), h: p.px(34.0), action: Action::ToggleLyrics, vis: group_since(c, n1) });
+        right_edge = px0 - p.px(4.0);
+    }
+
     let (date, time) = clock_parts();
-    let compact_hdr = f.w < p.px(380.0);
-    let tw = p.measure(&time, 13.0, 700);
-    let bh = p.px(13.0) * 1.3;
-    if compact_hdr {
-        let cx = f.x0 + f.w / 2.0 + p.px(10.0) - tw / 2.0;
-        p.text(c, &time, cx, cy - bh / 2.0, 13.0, 700, WHITE, 0.95, Anchor::Left, tw + p.px(4.0));
+    let tw = p.measure(&time, 14.5, 700);
+    let bh = p.px(14.5) * 1.3;
+    if cur == Tab::Play || f.w < p.px(380.0) {
+        let ideal = f.x0 + f.w / 2.0 - tw / 2.0;
+        let max_x = (right_edge - p.px(8.0) - tw).max(title_end + p.px(8.0));
+        let cx = ideal.min(max_x).max(title_end + p.px(8.0));
+        p.text(c, &time, cx, cy - bh / 2.0, 14.5, 700, WHITE, 0.96, Anchor::Left, tw + p.px(4.0));
     } else {
         let dw = p.measure(&date, 12.5, 500);
         let gap = p.px(8.0);
-        let cx = f.x0 + f.w / 2.0 + p.px(20.0) - (dw + gap + tw) / 2.0;
+        let cx = f.x0 + f.w / 2.0 - (dw + gap + tw) / 2.0;
         let sh = p.px(12.5) * 1.3;
-        p.text(c, &date, cx, cy - sh / 2.0, 12.5, 500, WHITE, 0.62, Anchor::Left, dw + p.px(4.0));
-        p.text(c, &time, cx + dw + gap, cy - bh / 2.0, 13.0, 700, WHITE, 0.95, Anchor::Left, tw + p.px(4.0));
-    }
-    let gx = f.x0 + f.w - p.px(28.0);
-    let n0 = kids(c);
-    p.sym(c, Sym::Gear, gx, cy, 15.0, WHITE, 0.62);
-    regions.push(Region { x: gx - p.px(16.0), y: cy - p.px(15.0), w: p.px(32.0), h: p.px(30.0), action: Action::Settings, vis: group_since(c, n0) });
-    if let Some((pct, charging)) = d.battery {
-        let label = if charging { format!("\u{26A1}{pct}%") } else { format!("{pct}%") };
-        let lh = p.px(12.0) * 1.3;
-        p.text(c, &label, gx - p.px(18.0), cy - lh / 2.0, 12.0, 600, if charging { GREEN } else { WHITE }, 0.7, Anchor::Right, p.px(80.0));
+        p.text(c, &date, cx, cy - sh / 2.0, 12.5, 500, WHITE, 0.65, Anchor::Left, dw + p.px(4.0));
+        p.text(c, &time, cx + dw + gap, cy - bh / 2.0, 14.5, 700, WHITE, 0.96, Anchor::Left, tw + p.px(4.0));
     }
     page_dots(p, c, f, cur, accent, regions);
 }
 
 fn play(p: &mut Painter, c: &ContainerVisual, f: Frame, d: &Data, regions: &mut Vec<Region>, live: &mut Live) {
-    let show_lyrics = f.w >= p.px(380.0);
-    let (pad, gap) = (p.px(if show_lyrics { 14.0 } else { 12.0 }), p.px(10.0));
-    let (top, bottom) = (p.px(if show_lyrics { 48.0 } else { 42.0 }), f.h - pad);
+    let show_lyrics = d.lyrics_panel && f.w >= p.px(420.0);
+    let pad = p.px(10.0);
+    let (top, bottom) = (p.px(48.0), f.h - p.px(20.0));
     let h = bottom - top;
-    let mw = if show_lyrics { p.px(230.0) } else { f.w - 2.0 * pad };
+    let mw = if show_lyrics { p.px(284.0) } else { f.w - 2.0 * pad };
     let mx = f.x0 + pad;
     match &d.media {
-        Some(m) => music_card(p, c, mx, top, mw, h, m, regions),
+        Some(m) => music_card(p, c, mx, top, mw, h, m, regions, live),
         None => {
             card(p, c, mx, top, mw, h);
             p.sym(c, Sym::Note, mx + mw / 2.0, top + h / 2.0 - p.px(14.0), 26.0, WHITE, 0.35);
@@ -1243,9 +1392,11 @@ fn play(p: &mut Painter, c: &ContainerVisual, f: Frame, d: &Data, regions: &mut 
         }
     }
     if show_lyrics {
-        let lw = f.w - 2.0 * pad - mw - gap;
-        let lx = mx + mw + gap;
-        lyrics_flow(p, c, lx, top, lw, h, d, live, Flow { size: 17.0, pad: 16.0, anchor: 0.30, card: false });
+        let div_x = mx + mw + p.px(8.0);
+        p.rect(c, div_x, top + p.px(8.0), 1.0, h - p.px(16.0), 0.0, white(24));
+        let lx = div_x + p.px(8.0);
+        let lw = (f.x0 + f.w - pad - lx).max(p.px(100.0));
+        lyrics_flow(p, c, lx, top, lw, h, d, live, Flow { size: 14.0, pad: 10.0, anchor: 0.34, card: false });
     }
 }
 
@@ -1269,7 +1420,8 @@ fn lyrics_flow(p: &mut Painter, c: &ContainerVisual, x: f32, y: f32, w: f32, h: 
         _ => "",
     };
     let center_msg = |p: &mut Painter, s: &str| {
-        p.text(c, s, x + w / 2.0, y + h / 2.0 - p.px(8.0), 13.0, 600, WHITE, 0.45, Anchor::Center, w - p.px(20.0));
+        p.sym(c, Sym::Note, x + w / 2.0, y + h / 2.0 - p.px(14.0), 22.0, WHITE, 0.20);
+        p.text(c, s, x + w / 2.0, y + h / 2.0 + p.px(6.0), 12.5, 600, WHITE, 0.50, Anchor::Center, w - p.px(20.0));
     };
     let Some(l) = ly.lines else {
         match (ly.state, d.media.is_some()) {
@@ -1327,22 +1479,44 @@ fn lyrics_flow(p: &mut Painter, c: &ContainerVisual, x: f32, y: f32, w: f32, h: 
                 if on {
                     p.text(&sc, t, pad, ty, size, 700, WHITE, 1.0, Anchor::Left, maxw + p.px(4.0));
                 } else {
-                    p.text_soft(&sc, t, pad, ty, size, 700, WHITE, 0.32, (2.2 * p.dpi).round());
+                    let op = if active.is_none() && i == 0 { 0.58 } else { 0.34 };
+                    p.text(&sc, t, pad, ty, size, 600, WHITE, op, Anchor::Left, maxw + p.px(4.0));
                 }
             }
         }
         live.lyric_scroll = Some(sc);
     } else {
-        let mut yy = pad;
+        let fs = (fl.size - 1.5).max(11.5);
+        let lh = p.px(fs) * 1.28;
+        let pgap = p.px(fs * 0.45);
+        let mut wrapped: Vec<Vec<String>> = Vec::new();
+        let mut total_h = 0.0f32;
         for line in l.lines.iter().filter(|x| !x.text.is_empty()) {
+            let lines = nacre_core::notch::typeset::wrap(&line.text, maxw, 3, |s| p.measure(s, fs, 600));
+            if !lines.is_empty() {
+                total_h += lines.len() as f32 * lh + pgap;
+                wrapped.push(lines);
+            }
+        }
+        let dur_ms = d.media.as_ref().map_or(0, |m| m.dur_ms);
+        let max_scroll = (total_h - (h - 2.0 * pad)).max(0.0);
+        let frac = if max_scroll > 0.0 && dur_ms > 0 {
+            (ly.pos_ms as f32 / dur_ms as f32).clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        let mut yy = pad - frac * max_scroll;
+        for lines in wrapped {
+            for t in lines {
+                if yy + lh >= 0.0 && yy <= h {
+                    p.text(&sc, &t, pad, yy, fs, 600, WHITE, 0.86, Anchor::Left, maxw + p.px(4.0));
+                }
+                yy += lh;
+            }
+            yy += pgap;
             if yy > h {
                 break;
             }
-            for t in nacre_core::notch::typeset::wrap(&line.text, maxw, 3, |s| p.measure(s, 15.0, 600)) {
-                p.text(&sc, &t, pad, yy, 15.0, 600, WHITE, 0.8, Anchor::Left, maxw + p.px(4.0));
-                yy += p.px(15.0) * 1.28;
-            }
-            yy += gap * 0.6;
         }
     }
     if fl.card {
@@ -1350,14 +1524,65 @@ fn lyrics_flow(p: &mut Painter, c: &ContainerVisual, x: f32, y: f32, w: f32, h: 
     }
 }
 
-fn shelf_empty(p: &mut Painter, c: &ContainerVisual, f: Frame) {
-    let pad = p.px(14.0);
-    let (top, h) = (p.px(48.0), f.h - p.px(48.0) - pad);
-    card(p, c, f.x0 + pad, top, f.w - 2.0 * pad, h);
-    let cx = f.x0 + f.w / 2.0;
-    p.sym(c, Sym::Plus, cx, top + h / 2.0 - p.px(16.0), 18.0, WHITE, 0.4);
-    p.text(c, tr("Rak kosong"), cx, top + h / 2.0 + p.px(2.0), 13.0, 600, WHITE, 0.8, Anchor::Center, f.w);
-    p.text(c, tr("Seret berkas ke Visor untuk menaruhnya di sini."), cx, top + h / 2.0 + p.px(22.0), 12.0, 400, WHITE, 0.5, Anchor::Center, f.w);
+fn shelf_empty(p: &mut Painter, c: &ContainerVisual, f: Frame, d: &Data, regions: &mut Vec<Region>) {
+    let pad = p.px(10.0);
+    let (top, h) = (p.px(48.0), f.h - p.px(48.0) - p.px(22.0));
+    let (x0, w) = (f.x0 + pad, f.w - 2.0 * pad);
+    shelf_shell(p, c, x0, top, w, h);
+
+    let ins = p.px(10.0);
+    let len = p.px(9.0);
+    let tk = p.px(1.4).max(1.0);
+    let bcol = rgb(ORANGE, 62);
+    for (cx, hx) in [(x0 + ins, x0 + ins), (x0 + w - ins - tk, x0 + w - ins - len)] {
+        for (cy, vy) in [(top + ins, top + ins), (top + h - ins - tk, top + h - ins - len)] {
+            p.rect(c, hx, cy, len, tk, tk / 2.0, bcol);
+            p.rect(c, cx, vy, tk, len, tk / 2.0, bcol);
+        }
+    }
+
+    let cx = x0 + w / 2.0;
+    let iy = top + p.px(42.0);
+    let (halo, rim, core) = (p.px(50.0), p.px(38.0), p.px(36.0));
+    p.rect(c, cx - halo / 2.0, iy - halo / 2.0, halo, halo, halo / 2.0, rgb(ORANGE, 18));
+    p.rect(c, cx - rim / 2.0, iy - rim / 2.0, rim, rim, rim / 2.0, rgb(ORANGE, 98));
+    p.rect(c, cx - core / 2.0, iy - core / 2.0, core, core, core / 2.0, Color { A: 255, R: 32, G: 24, B: 14 });
+    p.sym(c, Sym::Tray, cx, iy, 19.0, ORANGE, 0.98);
+
+    let title = localized("Taruh berkas di sini", "Drop files here", "Suelta archivos aquí");
+    p.text(c, title, cx, top + p.px(71.0), 13.5, 700, WHITE, 0.96, Anchor::Center, w - p.px(28.0));
+    let sub = localized("Simpan sementara \u{00B7} Kirim ke HP", "Quick stash \u{00B7} Share to phone via QR", "Guarda o envía al móvil con QR");
+    p.text(c, sub, cx, top + p.px(90.0), 10.8, 500, WHITE, 0.48, Anchor::Center, w - p.px(24.0));
+
+    let (by, bh, gap) = (top + p.px(111.0), p.px(26.0), p.px(8.0));
+    let b_pill = p.px(1.0).max(1.0);
+    let add_lbl = localized("Tambah", "Add file", "Añadir");
+    let add_w = p.measure(add_lbl, 11.5, 700) + p.px(32.0);
+    let send_lbl = localized("Kirim", "Send", "Enviar");
+    let send_w = if d.send_zone { p.measure(send_lbl, 11.5, 600) + p.px(32.0) } else { 0.0 };
+    let total_w = add_w + if send_w > 0.0 { gap + send_w } else { 0.0 };
+    let mut bx = cx - total_w / 2.0;
+
+    {
+        let n0 = kids(c);
+        p.rect(c, bx, by, add_w, bh, bh / 2.0, rgb(ORANGE, 125));
+        p.rect(c, bx + b_pill, by + b_pill, add_w - 2.0 * b_pill, bh - 2.0 * b_pill, bh / 2.0 - b_pill, Color { A: 255, R: 46, G: 31, B: 12 });
+        p.sym(c, Sym::Plus, bx + p.px(13.0), by + bh / 2.0, 10.0, ORANGE, 1.0);
+        let th = p.px(11.5) * 1.3;
+        p.text(c, add_lbl, bx + p.px(23.0), by + bh / 2.0 - th / 2.0, 11.5, 700, ORANGE, 1.0, Anchor::Left, add_w);
+        regions.push(Region { x: bx, y: by, w: add_w, h: bh, action: Action::ShelfPick, vis: group_since(c, n0) });
+        bx += add_w + gap;
+    }
+
+    if send_w > 0.0 {
+        let n0 = kids(c);
+        p.rect(c, bx, by, send_w, bh, bh / 2.0, white(34));
+        p.rect(c, bx + b_pill, by + b_pill, send_w - 2.0 * b_pill, bh - 2.0 * b_pill, bh / 2.0 - b_pill, Color { A: 255, R: 28, G: 28, B: 34 });
+        p.sym(c, Sym::ArrowUp, bx + p.px(13.0), by + bh / 2.0, 10.0, WHITE, 0.92);
+        let th = p.px(11.5) * 1.3;
+        p.text(c, send_lbl, bx + p.px(23.0), by + bh / 2.0 - th / 2.0, 11.5, 600, WHITE, 0.92, Anchor::Left, send_w);
+        regions.push(Region { x: bx, y: by, w: send_w, h: bh, action: Action::ShelfPickSend, vis: group_since(c, n0) });
+    }
 }
 
 fn round_button(p: &mut Painter, c: &ContainerVisual, cx: f32, cy: f32, d: f32, fill: Color) {

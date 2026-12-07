@@ -38,8 +38,8 @@ impl Reveal {
 
     pub fn deck_ms(self) -> u32 {
         match self {
-            Reveal::Quick => 200,
-            Reveal::Calm => 550,
+            Reveal::Quick => 60,
+            Reveal::Calm => 180,
         }
     }
 
@@ -520,8 +520,8 @@ impl Default for Settings {
             capsule_decor: Decor::None,
             accent_rgb: None,
             game_mode: true,
-            tray_pos: 0,
-            win_start: true,
+            tray_pos: 1,
+            win_start: false,
             native_tray: false,
         }
     }
@@ -745,7 +745,7 @@ impl Settings {
                 "dock_reveal" => s.dock_reveal = Reveal::parse(v).unwrap_or(s.dock_reveal),
                 "rail_reveal" => s.rail_reveal = Reveal::parse(v).unwrap_or(s.rail_reveal),
                 "notch_reveal" => s.notch_reveal = Reveal::parse(v).unwrap_or(s.notch_reveal),
-                "notch_scale" => s.notch_scale = v.trim_end_matches('%').parse::<u16>().map(|n| n.clamp(80, 130) as u8).unwrap_or(s.notch_scale),
+                "notch_scale" => s.notch_scale = v.trim_end_matches('%').parse::<u16>().map(|n| n.clamp(60, 130) as u8).unwrap_or(s.notch_scale),
                 "island_gap" => s.island_gap = v.parse::<u16>().map(|n| n.min(40) as u8).unwrap_or(s.island_gap),
                 "update_check" => s.update_check = parse_bool(v).unwrap_or(s.update_check),
                 "notch_glow" => s.notch_glow = parse_bool(v).unwrap_or(s.notch_glow),
@@ -771,8 +771,8 @@ impl Settings {
                 "win_start" => s.win_start = parse_bool(v).unwrap_or(s.win_start),
                 "native_tray" => s.native_tray = parse_bool(v).unwrap_or(s.native_tray),
                 "bottom_tray" => {
-                    if parse_bool(v) == Some(false) {
-                        s.tray_pos = 1;
+                    if let Some(b) = parse_bool(v) {
+                        s.tray_pos = if b { 0 } else { 1 };
                     }
                 }
                 "capsule" => s.capsule = Capsule::parse(v),
@@ -1198,12 +1198,16 @@ menubar_material=true
         assert_eq!(Settings::default().battery_pct, 2);
         let r = Settings::parse(&Settings::parse("rail=smart\nnotch_scale=120%\nisland_gap=18\n").serialize());
         assert_eq!((r.rail, r.notch_scale, r.island_gap), (Behavior::Smart, 120, 18));
-        assert_eq!((Settings::parse("notch_scale=300").notch_scale, Settings::parse("island_gap=99").island_gap), (130, 40));
+        assert_eq!((Settings::parse("notch_scale=300").notch_scale, Settings::parse("notch_scale=10").notch_scale, Settings::parse("island_gap=99").island_gap), (130, 60, 40));
         assert_eq!((Settings::default().rail, Settings::default().notch_scale, Settings::default().island_gap), (Behavior::Fixed, 90, 4));
         let d = Settings::default();
         assert_eq!((d.update_check, d.notch_glow, d.pill_devices, d.pill_notices, d.pill_reminders, d.todo_hotkey), (true, false, true, false, true, true));
         let f = Settings::parse(&Settings::parse("update_check=0\nnotch_glow=0\npill_devices=0\npill_notices=1\npill_reminders=0\ntodo_hotkey=0\n").serialize());
         assert_eq!((f.update_check, f.notch_glow, f.pill_devices, f.pill_notices, f.pill_reminders, f.todo_hotkey), (false, false, false, true, false, false));
+        assert_eq!(Settings::default().tray_pos, 1);
+        assert_eq!(Settings::parse("bottom_tray=true").tray_pos, 0);
+        assert_eq!(Settings::parse("bottom_tray=false").tray_pos, 1);
+        assert_eq!(Settings::parse(&Settings::parse("tray_pos=2").serialize()).tray_pos, 2);
     }
 
     #[test]
@@ -1243,9 +1247,9 @@ menubar_material=true
             assert_eq!(Reveal::parse(r.key()), Some(r));
         }
         let (q, c) = (Reveal::Quick, Reveal::Calm);
-        assert!(c.deck_ms() >= q.deck_ms() + 250 && c.rail_ms() >= q.rail_ms() + 250);
+        assert!(c.deck_ms() >= q.deck_ms() + 100 && c.rail_ms() >= q.rail_ms() + 250);
         assert!(c.visor_edge_ms() > q.visor_edge_ms() && c.visor_open_ms() > q.visor_open_ms());
-        assert_eq!((q.deck_ms(), q.rail_ms(), q.visor_edge_ms()), (200, 150, 200), "Cepat sama dengan perilaku lama");
+        assert_eq!((q.deck_ms(), q.rail_ms(), q.visor_edge_ms()), (60, 150, 200), "Cepat responsif");
         assert!(q.visor_open_ms() < 300, "Cepat membuka Visor lebih cepat dari 300 ms lama");
     }
 

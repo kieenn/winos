@@ -250,6 +250,7 @@ fn main() {
         log::line("widgets", &format!("gagal: {e}"));
     }
     nacre_platform::sys::trim_later(20_000);
+    updater::init();
     if args.open_widgets {
         widgets::open_gallery();
     }

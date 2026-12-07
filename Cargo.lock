@@ -4,7 +4,7 @@ version = 4
 
 [[package]]
 name = "abra-guard"
-version = "1.0.0"
+version = "1.1.0"
 dependencies = [
  "nacre-core",
  "nacre-platform",
@@ -215,7 +215,7 @@ checksum = "cf8baf1c55e62ffcace7a9f06f4bd9cd3f0c4beb022d3b367256b91b87513d98"
 
 [[package]]
 name = "nacre-app"
-version = "1.0.0"
+version = "1.1.0"
 dependencies = [
  "nacre-core",
  "nacre-platform",
@@ -227,11 +227,11 @@ dependencies = [
 
 [[package]]
 name = "nacre-core"
-version = "1.0.0"
+version = "1.1.0"
 
 [[package]]
 name = "nacre-platform"
-version = "1.0.0"
+version = "1.1.0"
 dependencies = [
  "nacre-core",
  "serde",
@@ -242,7 +242,7 @@ dependencies = [
 
 [[package]]
 name = "nacre-ui"
-version = "1.0.0"
+version = "1.1.0"
 dependencies = [
  "windows 0.62.2",
  "windows-core 0.62.2",
@@ -657,7 +657,7 @@ checksum = "d6bbff5f0aada427a1e5a6da5f1f98158182f26556f345ac9e04d36d0ebed650"
 
 [[package]]
 name = "winos-setup"
-version = "1.0.0"
+version = "1.1.0"
 dependencies = [
  "nacre-platform",
  "windows 0.62.2",

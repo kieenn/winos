@@ -199,6 +199,7 @@ impl Net {
             let _ = KillTimer(Some(self.hwnd), T_LIVE);
         }
         crate::docktray::sync_now();
+        nacre_platform::sys::trim_later(8_000);
     }
 
     fn live_signal(&mut self) {
@@ -416,7 +417,20 @@ unsafe extern "system" fn proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESU
             LRESULT(0)
         }
         MENU_CLOSE => {
-            with(|n| n.close());
+            let prev = with(|n| {
+                let w = n.open.map(|o| o.0);
+                n.close();
+                w
+            })
+            .flatten();
+            let (skip_l, skip_r) = match prev {
+                Some(Which::Wifi) => (Some(crate::docktray::ItemKind::Wifi), None),
+                Some(Which::Bluetooth) => (Some(crate::docktray::ItemKind::Bluetooth), Some(crate::docktray::ItemKind::Wifi)),
+                None => (None, None),
+            };
+            if !crate::docktray::forward_dismiss(wp, lp, skip_l, skip_r) {
+                crate::menubar::forward_dismiss(wp, lp, Some(crate::menubar::DISMISS_WIFI));
+            }
             LRESULT(0)
         }
         WM_TIMER if wp.0 == T_LIVE => {

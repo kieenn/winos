@@ -44,6 +44,8 @@ pub fn spawn(notify: impl Fn() + Send + 'static) -> Media {
                 position_ms: pos(playing, base_ms, since),
                 duration_ms: DUR,
                 can_seek: true,
+                can_prev: true,
+                can_next: true,
                 art,
                 app: "Microsoft.WindowsStore_8wekyb3d8bbwe!App".into(),
             });

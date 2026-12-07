@@ -107,7 +107,9 @@ unsafe extern "system" fn ll_proc(code: i32, wp: WPARAM, lp: LPARAM) -> LRESULT 
         let target = HWND(TARGET.load(Ordering::Relaxed) as *mut _);
         if !target.0.is_null() {
             let vk = k.vkCode as u16;
-            if vk == VK_TAB.0 && down && (alt || open) {
+            let win = GetAsyncKeyState(0x5B) < 0 || GetAsyncKeyState(0x5C) < 0;
+            let ctrl = GetAsyncKeyState(0x11) < 0;
+            if vk == VK_TAB.0 && down && ((alt && !win && !ctrl) || open) {
                 let shift = GetAsyncKeyState(VK_SHIFT.0 as i32) < 0;
                 let _ = PostMessageW(Some(target), if shift { WM_PREV } else { WM_NEXT }, WPARAM(0), LPARAM(0));
                 return LRESULT(1);

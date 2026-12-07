@@ -154,8 +154,8 @@ unsafe extern "system" fn bar_proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRE
             LRESULT(0)
         }
         WM_LBUTTONUP if idx > 0 => {
-            let _ = ReleaseCapture();
             post(K_UP, xy_y(l));
+            let _ = ReleaseCapture();
             LRESULT(0)
         }
         WM_CAPTURECHANGED if idx > 0 => {
@@ -186,7 +186,12 @@ impl Hud {
             unsafe extern "system" fn ctl_proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT {
                 match m {
                     HUD_KEY => {
-                        on_volume_key(w.0 as u32);
+                        let p = GetWindowLongPtrW(h, GWLP_USERDATA) as *mut Hud;
+                        if !p.is_null() {
+                            (*p).on_message(m, w, l);
+                        } else {
+                            on_volume_key(w.0 as u32);
+                        }
                         LRESULT(0)
                     }
                     WM_VOLUME | WM_BRIGHT | HUD_MOUSE | WM_TIMER | STRIP_L_ENTER | STRIP_L_LEAVE | STRIP_R_ENTER
@@ -473,23 +478,63 @@ impl Hud {
         }
     }
 
+    fn dismiss_now(&mut self, i: usize) {
+        if i < self.bars.len() && self.bars[i].shown {
+            self.bars[i].shown = false;
+            unsafe {
+                let _ = KillTimer(Some(self.hwnd), T_HIDE0 + i);
+                let _ = KillTimer(Some(self.hwnd), T_FIN0 + i);
+            }
+            self.bars[i].popup.hide();
+        }
+    }
+
+    fn present_volume_hud(&mut self) {
+        if ENABLED.load(Ordering::Relaxed) {
+            osd::hide_native();
+        }
+        if crate::volpopup::is_open() {
+            return;
+        }
+        if crate::controlcenter::is_open() {
+            if crate::controlcenter::adjusting() {
+                return;
+            }
+            crate::controlcenter::close();
+        }
+        self.show(0);
+    }
+
     fn on_message(&mut self, m: u32, w: WPARAM, l: LPARAM) {
         match m {
-            WM_VOLUME | WM_BRIGHT => {
+            HUD_KEY => {
+                on_volume_key(w.0 as u32);
+                self.present_volume_hud();
+            }
+            WM_VOLUME => {
+                let ours = w.0 != 0;
+                self.update_values(true);
+                if !ours {
+                    *KEY_TARGET.lock().unwrap_or_else(|e| e.into_inner()) = None;
+                    if self.dragging != Some(0) && !self.bars[0].over {
+                        self.dismiss_now(0);
+                    }
+                    return;
+                }
+                self.present_volume_hud();
+            }
+            WM_BRIGHT => {
                 if ENABLED.load(Ordering::Relaxed) {
                     osd::hide_native();
                 }
                 self.update_values(true);
-                if m == WM_VOLUME && crate::volpopup::is_open() {
-                    return;
-                }
                 if crate::controlcenter::is_open() {
                     if crate::controlcenter::adjusting() {
                         return;
                     }
                     crate::controlcenter::close();
                 }
-                self.show(if m == WM_VOLUME { 0 } else { 1 });
+                self.show(1);
             }
             HUD_MOUSE => {
                 let (i, kind) = (w.0 >> 8, w.0 & 0xFF);

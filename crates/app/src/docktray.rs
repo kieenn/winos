@@ -39,7 +39,7 @@ const T_TRAY_HIDE: usize = 10;
 static DT_CTL: AtomicIsize = AtomicIsize::new(0);
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum ItemKind {
+pub(crate) enum ItemKind {
     Tray,
     Wifi,
     Bluetooth,
@@ -1069,4 +1069,39 @@ pub fn contains_point(area: Area, x: i32, y: i32) -> bool {
             })
         })
     })
+}
+
+pub(crate) fn forward_dismiss(
+    wp: WPARAM,
+    lp: LPARAM,
+    skip_left: Option<ItemKind>,
+    skip_right: Option<ItemKind>,
+) -> bool {
+    let msg = wp.0 as u32;
+    if msg != WM_LBUTTONDOWN && msg != WM_RBUTTONDOWN {
+        return false;
+    }
+    let right = msg == WM_RBUTTONDOWN;
+    let sx = (lp.0 as u32 & 0xFFFF) as u16 as i16 as i32;
+    let sy = ((lp.0 as u32 >> 16) & 0xFFFF) as u16 as i16 as i32;
+    let info = TRAYS.with(|c| {
+        let Ok(list) = c.try_borrow() else { return None };
+        for t in list.iter() {
+            if !t.popup.is_visible() {
+                continue;
+            }
+            let (l, top, r, b) = t.rect;
+            if sx >= l && sx < r && sy >= top && sy < b {
+                return t.item_at((sx - l) as f32).and_then(|i| t.click_info(i));
+            }
+        }
+        None
+    });
+    let Some((kind, comp, anchor_x, right_x, top, dpi)) = info else { return false };
+    if (!right && skip_left == Some(kind)) || (right && skip_right == Some(kind)) {
+        return true;
+    }
+    dispatch_click(kind, &comp, anchor_x, right_x, top, dpi, right);
+    sync_now();
+    true
 }

@@ -26,6 +26,8 @@ pub struct Snapshot {
     pub position_ms: i64,
     pub duration_ms: i64,
     pub can_seek: bool,
+    pub can_prev: bool,
+    pub can_next: bool,
     pub art: ArtUpdate,
     pub app: String,
 }
@@ -181,22 +183,29 @@ pub fn spawn(notify: impl Fn() + Send + 'static) -> Media {
                     quiet = true;
                 }
                 Ok(Command::Refresh) => {
+                    let mut pending_cmd = None;
                     loop {
                         match cmd_rx.recv_timeout(Duration::from_millis(80)) {
                             Ok(Command::Refresh) => continue,
                             Ok(other) => {
-                                act(subs.session.as_ref(), other);
+                                pending_cmd = Some(other);
                                 break;
                             }
                             Err(RecvTimeoutError::Timeout) => break,
                             Err(RecvTimeoutError::Disconnected) => return,
                         }
                     }
+                    if let Some(other) = pending_cmd {
+                        let is_seek = matches!(other, Command::SeekMs(_));
+                        act(&manager, subs.session.as_ref(), other);
+                        std::thread::sleep(Duration::from_millis(if is_seek { 220 } else { 180 }));
+                    }
                     pending = true;
                 }
                 Ok(other) => {
-                    act(subs.session.as_ref(), other);
-                    std::thread::sleep(Duration::from_millis(120));
+                    let is_seek = matches!(other, Command::SeekMs(_));
+                    act(&manager, subs.session.as_ref(), other);
+                    std::thread::sleep(Duration::from_millis(if is_seek { 220 } else { 180 }));
                     pending = true;
                 }
                 Err(RecvTimeoutError::Disconnected) => return,
@@ -232,23 +241,90 @@ fn choose(manager: &GlobalSystemMediaTransportControlsSessionManager) -> Option<
     all.into_iter().find(has_title).or(current)
 }
 
-fn act(session: Option<&GlobalSystemMediaTransportControlsSession>, cmd: Command) {
-    let Some(s) = session else { return };
+fn try_transport(s: &GlobalSystemMediaTransportControlsSession, cmd: &Command) -> (bool, bool, &'static str, u16) {
+    let ctrls = s.GetPlaybackInfo().ok().and_then(|p| p.Controls().ok());
     match cmd {
         Command::PlayPause => {
-            let _ = s.TryTogglePlayPauseAsync();
+            let en = ctrls.as_ref().and_then(|c| c.IsPlayPauseToggleEnabled().ok()).unwrap_or(true);
+            let ok = s.TryTogglePlayPauseAsync().and_then(|o| o.join()).unwrap_or(false);
+            (ok, en, "playpause", 0xB3)
         }
         Command::Next => {
-            let _ = s.TrySkipNextAsync();
+            let en = ctrls.as_ref().and_then(|c| c.IsNextEnabled().ok()).unwrap_or(true);
+            let ok = s.TrySkipNextAsync().and_then(|o| o.join()).unwrap_or(false);
+            (ok, en, "next", 0xB0)
         }
         Command::Prev => {
-            let _ = s.TrySkipPreviousAsync();
+            let en = ctrls.as_ref().and_then(|c| c.IsPreviousEnabled().ok()).unwrap_or(true);
+            let ok = s.TrySkipPreviousAsync().and_then(|o| o.join()).unwrap_or(false);
+            (ok, en, "prev", 0xB1)
+        }
+        Command::SeekMs(_) | Command::Refresh => (true, true, "", 0),
+    }
+}
+
+fn act(manager: &GlobalSystemMediaTransportControlsSessionManager, session: Option<&GlobalSystemMediaTransportControlsSession>, cmd: Command) {
+    match cmd {
+        Command::PlayPause | Command::Next | Command::Prev => {
+            let mut res = session.map(|s| try_transport(s, &cmd));
+            if !res.is_some_and(|r| r.0) {
+                let fresh = choose(manager);
+                if let Some(ref f) = fresh {
+                    res = Some(try_transport(f, &cmd));
+                }
+                if !res.is_some_and(|r| r.0) {
+                    let (label, vk, enabled) = match (&cmd, res) {
+                        (_, Some((_, en, lbl, vk))) => (lbl, vk, en),
+                        (Command::Next, None) => ("next", 0xB0, false),
+                        (Command::Prev, None) => ("prev", 0xB1, false),
+                        _ => ("playpause", 0xB3, false),
+                    };
+                    let app = fresh
+                        .as_ref()
+                        .or(session)
+                        .and_then(|s| s.SourceAppUserModelId().ok())
+                        .map(|h| h.to_string())
+                        .unwrap_or_default();
+                    crate::log::line("media", &format!("{label}: smtc gagal (enabled={enabled} app={app}), fallback vk=0x{vk:02X}"));
+                    crate::keys::media_key(vk);
+                }
+            }
         }
         Command::SeekMs(ms) => {
-            let _ = s.TryChangePlaybackPositionAsync(ms * 10_000);
+            let target_s = session.cloned().or_else(|| choose(manager));
+            let Some(s) = target_s else { return };
+            let base = s.GetTimelineProperties().ok().and_then(|t| t.StartTime().ok()).map(|v| v.Duration).unwrap_or(0);
+            let target = base.saturating_add(ms.max(0).saturating_mul(10_000));
+            let ok = s.TryChangePlaybackPositionAsync(target).and_then(|o| o.join()).unwrap_or(false);
+            if !ok {
+                crate::log::line("media", &format!("seek gagal ke {ms}ms"));
+            }
         }
         Command::Refresh => {}
     }
+}
+
+fn now_filetime_100ns() -> i64 {
+    const EPOCH_DIFF_100NS: i64 = 116_444_736_000_000_000;
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| (d.as_nanos() / 100) as i64 + EPOCH_DIFF_100NS)
+        .unwrap_or(0)
+}
+
+fn compute_timeline_ms(start_100ns: i64, end_100ns: i64, pos_100ns: i64, updated_100ns: i64, now_100ns: i64, playing: bool) -> (i64, i64) {
+    let dur_ms = ((end_100ns - start_100ns) / 10_000).max(0);
+    let mut pos_ms = ((pos_100ns - start_100ns) / 10_000).max(0);
+    if playing && updated_100ns > 0 {
+        let elapsed_ms = (now_100ns - updated_100ns) / 10_000;
+        if elapsed_ms > 0 && (dur_ms == 0 || elapsed_ms <= dur_ms + 60_000) {
+            pos_ms = pos_ms.saturating_add(elapsed_ms);
+        }
+    }
+    if dur_ms > 0 {
+        pos_ms = pos_ms.min(dur_ms);
+    }
+    (pos_ms, dur_ms)
 }
 
 fn build(session: Option<&GlobalSystemMediaTransportControlsSession>, art_state: &mut ArtState, recheck: bool) -> Snapshot {
@@ -264,6 +340,8 @@ fn build(session: Option<&GlobalSystemMediaTransportControlsSession>, art_state:
             position_ms: 0,
             duration_ms: 0,
             can_seek: false,
+            can_prev: false,
+            can_next: false,
             art: ArtUpdate::None,
             app: String::new(),
         }
@@ -306,27 +384,31 @@ fn build(session: Option<&GlobalSystemMediaTransportControlsSession>, art_state:
         ArtUpdate::Unchanged
     };
 
-    let playing = s
-        .GetPlaybackInfo()
-        .ok()
+    let playback = s.GetPlaybackInfo().ok();
+    let playing = playback
+        .as_ref()
         .and_then(|p| p.PlaybackStatus().ok())
         .is_some_and(|st| st == GlobalSystemMediaTransportControlsSessionPlaybackStatus::Playing);
-    let can_seek = s
-        .GetPlaybackInfo()
-        .ok()
-        .and_then(|p| p.Controls().ok())
-        .and_then(|c| c.IsPlaybackPositionEnabled().ok())
-        .unwrap_or(false);
-    let (position_ms, duration_ms) = match s.GetTimelineProperties() {
+    let ctrls = playback.as_ref().and_then(|p| p.Controls().ok());
+    let ctrl_seek = ctrls.as_ref().and_then(|c| c.IsPlaybackPositionEnabled().ok()).unwrap_or(false);
+    let can_prev = ctrls.as_ref().and_then(|c| c.IsPreviousEnabled().ok()).unwrap_or(true);
+    let can_next = ctrls.as_ref().and_then(|c| c.IsNextEnabled().ok()).unwrap_or(true);
+    let (position_ms, duration_ms, range_seek) = match s.GetTimelineProperties() {
         Ok(t) => {
-            let ms = |r: windows::core::Result<windows::Foundation::TimeSpan>| r.map(|v| v.Duration / 10_000).unwrap_or(0);
-            let (start, end, pos) = (ms(t.StartTime()), ms(t.EndTime()), ms(t.Position()));
-            (pos, (end - start).max(0))
+            let dt = |r: windows::core::Result<windows::Foundation::TimeSpan>| r.map(|v| v.Duration).unwrap_or(0);
+            let start = dt(t.StartTime());
+            let end = dt(t.EndTime());
+            let pos = dt(t.Position());
+            let updated = t.LastUpdatedTime().map(|d| d.UniversalTime).unwrap_or(0);
+            let range = t.MaxSeekTime().ok().zip(t.MinSeekTime().ok()).is_some_and(|(mx, mn)| mx.Duration > mn.Duration);
+            let (pms, dms) = compute_timeline_ms(start, end, pos, updated, now_filetime_100ns(), playing);
+            (pms, dms, range)
         }
-        Err(_) => (0, 0),
+        Err(_) => (0, 0, false),
     };
+    let can_seek = ctrl_seek || range_seek;
     let app = s.SourceAppUserModelId().map(|h| h.to_string()).unwrap_or_default();
-    Snapshot { has_media: true, title, artist, album, playing, position_ms, duration_ms, can_seek, art, app }
+    Snapshot { has_media: true, title, artist, album, playing, position_ms, duration_ms, can_seek, can_prev, can_next, art, app }
 }
 
 pub fn pause_app(exe_stem: String, done: impl FnOnce(Vec<String>) + Send + 'static) {
@@ -375,4 +457,23 @@ pub fn resume_ids(ids: Vec<String>) {
             unsafe { CoUninitialize(); }
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn timeline_extrapolates_only_while_playing_and_offsets_start() {
+        let s = 10_000i64 * 10_000;
+        let e = 130_000i64 * 10_000;
+        let p = 40_000i64 * 10_000;
+        let upd = 1_000_000i64 * 10_000;
+        let now = 1_005_000i64 * 10_000;
+        assert_eq!(compute_timeline_ms(s, e, p, upd, now, true), (35_000, 120_000));
+        assert_eq!(compute_timeline_ms(s, e, p, upd, now, false), (30_000, 120_000));
+        assert_eq!(compute_timeline_ms(s, e, p, 0, now, true), (30_000, 120_000));
+        assert_eq!(compute_timeline_ms(s, e, p, upd, upd + 200_000 * 10_000, true), (30_000, 120_000));
+        assert_eq!(compute_timeline_ms(s, e, e - 10_000 * 10_000, upd, now + 15_000 * 10_000, true), (120_000, 120_000));
+    }
 }

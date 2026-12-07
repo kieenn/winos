@@ -134,7 +134,7 @@ pub fn install() {
             match outcome {
                 Ok(path) => {
                     nacre_platform::log::line("update", &format!("installer {} terverifikasi, menjalankan", r.version));
-                    if nacre_platform::launch::run_visible(&path.to_string_lossy(), "/SILENT /SUPPRESSMSGBOXES /NORESTART /RELAUNCH") {
+                    if nacre_platform::launch::run_visible(&path.to_string_lossy(), "--quiet") {
                         std::thread::sleep(Duration::from_millis(800));
                         crate::mainwin::request_quit();
                     } else {

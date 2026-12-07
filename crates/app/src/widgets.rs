@@ -1277,7 +1277,6 @@ unsafe extern "system" fn widget_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
             LRESULT(0)
         }
         WM_LBUTTONUP => {
-            let _ = ReleaseCapture();
             with(|m| {
                 let Some(dg) = m.drag.take() else { return };
                 if dg.moved {
@@ -1288,6 +1287,7 @@ unsafe extern "system" fn widget_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
                     }
                 }
             });
+            let _ = ReleaseCapture();
             LRESULT(0)
         }
         WM_CAPTURECHANGED => {
@@ -1391,7 +1391,6 @@ unsafe extern "system" fn gallery_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPA
             LRESULT(0)
         }
         WM_LBUTTONUP => {
-            let _ = ReleaseCapture();
             with(|m| {
                 if let Some(dg) = m.drag.take() {
                     m.drop_at(dg.idx);
@@ -1402,6 +1401,7 @@ unsafe extern "system" fn gallery_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPA
                     m.add(k, None);
                 }
             });
+            let _ = ReleaseCapture();
             LRESULT(0)
         }
         WM_CAPTURECHANGED => {

@@ -2,7 +2,7 @@ use crate::prefs;
 use nacre_core::dock::ring::{next_in_ring, prev_in_ring};
 use nacre_platform::log;
 use nacre_platform::wins::{enumerate, focus, tracker};
-use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU16, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU16, Ordering};
 use std::sync::Mutex;
 use windows::core::w;
 use windows::Win32::Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, WPARAM};
@@ -21,7 +21,6 @@ const ID_HIDE: i32 = 0xAB22;
 const ID_MIN: i32 = 0xAB23;
 const ID_QUIT: i32 = 0xAB24;
 const WM_WIN_START: u32 = WM_APP + 29;
-const WM_WIN_LOCK: u32 = WM_APP + 30;
 const WIN_EXTRA: usize = 0x5749_4E53;
 
 static CTL: AtomicIsize = AtomicIsize::new(0);
@@ -29,9 +28,7 @@ static REGISTERED: AtomicBool = AtomicBool::new(false);
 static WIN_HOOK: Mutex<Option<nacre_platform::hookthread::HookThread>> = Mutex::new(None);
 static WIN_START_ON: AtomicBool = AtomicBool::new(true);
 static WIN_HELD_VK: AtomicU16 = AtomicU16::new(0);
-static WIN_PASSTHROUGH: AtomicBool = AtomicBool::new(false);
-static WIN_NONMOD: AtomicBool = AtomicBool::new(false);
-static WIN_TIME: AtomicU32 = AtomicU32::new(0);
+static WIN_OTHER_KEY: AtomicBool = AtomicBool::new(false);
 
 fn vk_input(vk: u16, scan: u16, extended: bool, up: bool) -> INPUT {
     let flags = (if extended { KEYEVENTF_EXTENDEDKEY.0 } else { 0 }) | (if up { KEYEVENTF_KEYUP.0 } else { 0 });
@@ -50,103 +47,69 @@ fn vk_input(vk: u16, scan: u16, extended: bool, up: bool) -> INPUT {
 }
 
 fn release_stuck_win() {
-    let held = WIN_HELD_VK.swap(0, Ordering::SeqCst);
-    let pass = WIN_PASSTHROUGH.swap(false, Ordering::SeqCst);
-    WIN_NONMOD.store(false, Ordering::SeqCst);
-    if held != 0 && pass {
-        let scan = if held == 0x5B { 0x5B } else { 0x5C };
-        let up = [vk_input(held, scan, true, true)];
-        unsafe {
-            SendInput(&up, std::mem::size_of::<INPUT>() as i32);
-        }
-    }
+    WIN_HELD_VK.store(0, Ordering::SeqCst);
+    WIN_OTHER_KEY.store(false, Ordering::SeqCst);
 }
 
 unsafe extern "system" fn ll_key(code: i32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     if code >= 0 && WIN_START_ON.load(Ordering::Relaxed) {
         let kb = unsafe { &*(lp.0 as *const KBDLLHOOKSTRUCT) };
-        if kb.dwExtraInfo != WIN_EXTRA && (kb.flags.0 & 0x10) == 0 {
+        if kb.dwExtraInfo != WIN_EXTRA {
             let msg = wp.0 as u32;
             let vk = kb.vkCode as u16;
             let is_win = vk == 0x5B || vk == 0x5C;
             let is_down = msg == WM_KEYDOWN || msg == WM_SYSKEYDOWN;
             let is_up = msg == WM_KEYUP || msg == WM_SYSKEYUP;
-            if is_win && is_down {
+            let injected = (kb.flags.0 & 0x10) != 0;
+            if !is_win && is_down {
+                if WIN_HELD_VK.load(Ordering::SeqCst) != 0 {
+                    WIN_OTHER_KEY.store(true, Ordering::SeqCst);
+                }
+            } else if !injected && is_win && is_down {
                 let held = WIN_HELD_VK.load(Ordering::SeqCst);
-                let other_mod = unsafe {
-                    GetAsyncKeyState(0x10) < 0 || GetAsyncKeyState(0x11) < 0 || GetAsyncKeyState(0x12) < 0
-                };
-                if held == 0 && other_mod {
+                if held == vk && (unsafe { GetAsyncKeyState(vk as i32) } as u16 & 0x8000) != 0 {
                     return unsafe { CallNextHookEx(None, code, wp, lp) };
                 }
-                if held != 0 && WIN_PASSTHROUGH.load(Ordering::SeqCst) {
-                    let prev = WIN_TIME.swap(kb.time, Ordering::Relaxed);
-                    if held == vk && kb.time.wrapping_sub(prev) <= 1200 {
-                        return unsafe { CallNextHookEx(None, code, wp, lp) };
-                    }
-                    WIN_PASSTHROUGH.store(false, Ordering::SeqCst);
+                if held != 0 && held != vk {
+                    WIN_OTHER_KEY.store(true, Ordering::SeqCst);
+                    WIN_HELD_VK.store(0, Ordering::SeqCst);
+                    return unsafe { CallNextHookEx(None, code, wp, lp) };
+                }
+                let other_mod = unsafe {
+                    GetAsyncKeyState(0x10) < 0
+                        || GetAsyncKeyState(0x11) < 0
+                        || GetAsyncKeyState(0x12) < 0
+                        || GetAsyncKeyState(0x01) < 0
+                        || GetAsyncKeyState(0x02) < 0
+                };
+                if other_mod {
+                    WIN_HELD_VK.store(0, Ordering::SeqCst);
+                    WIN_OTHER_KEY.store(false, Ordering::SeqCst);
+                    return unsafe { CallNextHookEx(None, code, wp, lp) };
                 }
                 WIN_HELD_VK.store(vk, Ordering::SeqCst);
-                WIN_PASSTHROUGH.store(false, Ordering::SeqCst);
-                WIN_NONMOD.store(false, Ordering::SeqCst);
-                WIN_TIME.store(kb.time, Ordering::Relaxed);
-                return LRESULT(1);
-            } else if is_win && is_up {
+                WIN_OTHER_KEY.store(false, Ordering::SeqCst);
+            } else if !injected && is_win && is_up {
                 let held = WIN_HELD_VK.load(Ordering::SeqCst);
-                if held != vk {
-                    return unsafe { CallNextHookEx(None, code, wp, lp) };
-                }
-                WIN_HELD_VK.store(0, Ordering::SeqCst);
-                let pass = WIN_PASSTHROUGH.swap(false, Ordering::SeqCst);
-                let nonmod = WIN_NONMOD.swap(false, Ordering::SeqCst);
-                if !pass {
-                    let h = CTL.load(Ordering::Relaxed);
-                    if h != 0 {
-                        unsafe {
-                            let _ = PostMessageW(Some(HWND(h as *mut _)), WM_WIN_START, WPARAM(0), LPARAM(0));
-                        }
-                    }
-                    return LRESULT(1);
-                }
-                if !nonmod {
-                    let dummy = [vk_input(0xE8, 0, false, false), vk_input(0xE8, 0, false, true)];
-                    unsafe {
-                        SendInput(&dummy, std::mem::size_of::<INPUT>() as i32);
-                    }
-                }
-            } else if !is_win && is_down {
-                let mut held = WIN_HELD_VK.load(Ordering::SeqCst);
-                if held != 0 && (GetAsyncKeyState(held as i32) as u16 & 0x8000) == 0 {
+                if held == vk {
                     WIN_HELD_VK.store(0, Ordering::SeqCst);
-                    WIN_NONMOD.store(false, Ordering::SeqCst);
-                    held = 0;
-                }
-                if held != 0 {
-                    let is_mod = matches!(vk, 0x10 | 0x11 | 0x12 | 0xA0..=0xA5);
-                    if !is_mod {
-                        WIN_NONMOD.store(true, Ordering::SeqCst);
-                    }
-                    if !WIN_PASSTHROUGH.swap(true, Ordering::SeqCst) {
-                        if vk == 0x4C {
-                            WIN_HELD_VK.store(0, Ordering::SeqCst);
-                            WIN_PASSTHROUGH.store(false, Ordering::SeqCst);
-                            WIN_NONMOD.store(false, Ordering::SeqCst);
-                            let h = CTL.load(Ordering::Relaxed);
-                            if h != 0 {
-                                unsafe {
-                                    let _ = PostMessageW(Some(HWND(h as *mut _)), WM_WIN_LOCK, WPARAM(0), LPARAM(0));
-                                }
-                            }
-                            return LRESULT(1);
-                        }
-                        let win_scan = if held == 0x5B { 0x5B } else { 0x5C };
-                        let ext = (kb.flags.0 & 0x01) != 0;
-                        let seq = [
-                            vk_input(held, win_scan, true, false),
-                            vk_input(vk, kb.scanCode as u16, ext, false),
+                    let other = WIN_OTHER_KEY.swap(false, Ordering::SeqCst);
+                    let mouse_down = unsafe { GetAsyncKeyState(0x01) < 0 || GetAsyncKeyState(0x02) < 0 };
+                    if !other && !mouse_down {
+                        let scan = if kb.scanCode != 0 { kb.scanCode as u16 } else if vk == 0x5B { 0x5B } else { 0x5C };
+                        let batch = [
+                            vk_input(0xE8, 0, false, false),
+                            vk_input(0xE8, 0, false, true),
+                            vk_input(vk, scan, true, true),
                         ];
                         unsafe {
-                            SendInput(&seq, std::mem::size_of::<INPUT>() as i32);
+                            SendInput(&batch, std::mem::size_of::<INPUT>() as i32);
+                        }
+                        let h = CTL.load(Ordering::Relaxed);
+                        if h != 0 {
+                            unsafe {
+                                let _ = PostMessageW(Some(HWND(h as *mut _)), WM_WIN_START, WPARAM(0), LPARAM(0));
+                            }
                         }
                         return LRESULT(1);
                     }
@@ -297,10 +260,6 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
         }
         m if m == WM_WIN_START => {
             crate::launchpad::toggle();
-            LRESULT(0)
-        }
-        m if m == WM_WIN_LOCK => {
-            nacre_platform::launch::run("rundll32.exe", "user32.dll,LockWorkStation");
             LRESULT(0)
         }
         m if m == prefs::WM_PREFS => {

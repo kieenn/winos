@@ -1547,11 +1547,12 @@ impl Dock {
     }
 
     fn on_up(&mut self, x: f32, y: f32) {
+        let press = self.press.take();
+        let dragging = self.dragging.take();
         unsafe {
             let _ = ReleaseCapture();
         }
-        let press = self.press.take();
-        match (self.dragging.take(), press) {
+        match (dragging, press) {
             (Some(_), Some(p)) => self.finish_drag(x, y, p),
             (None, Some(_)) => self.on_click(x),
             _ => {}
@@ -2126,6 +2127,7 @@ impl Dock {
                     unsafe {
                         let _ = ShowWindow(self.hwnd, SW_HIDE);
                     }
+                    nacre_platform::sys::trim_later(8_000);
                 }
             }
             TIMER_START => {

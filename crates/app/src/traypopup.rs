@@ -389,6 +389,14 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT
             let menu_open = POP.with(|c| c.try_borrow().ok().is_some_and(|b| b.as_ref().is_some_and(|p| p.menu_open)));
             if !menu_open {
                 close();
+                let (sl, sr) = if prefs::get().native_tray {
+                    (None, Some(crate::docktray::ItemKind::Tray))
+                } else {
+                    (Some(crate::docktray::ItemKind::Tray), None)
+                };
+                if !crate::docktray::forward_dismiss(w, l, sl, sr) {
+                    crate::menubar::forward_dismiss(w, l, Some(crate::menubar::DISMISS_TRAY));
+                }
             }
             LRESULT(0)
         }
@@ -454,6 +462,7 @@ pub fn close() {
         p.popup.hide();
         drop(p);
         crate::docktray::sync_now();
+        nacre_platform::sys::trim_later(8_000);
     }
 }
 

@@ -2,7 +2,7 @@
 
 use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Stdio};
 use windows::core::{w, HSTRING, PCWSTR};
 use windows::Win32::System::Registry::{
     RegCloseKey, RegCreateKeyExW, RegDeleteTreeW, RegDeleteValueW, RegOpenKeyExW, RegSetValueExW,
@@ -34,10 +34,15 @@ fn install_dir() -> Result<PathBuf, String> {
 
 fn stop_running() {
     let _ = Command::new("taskkill.exe")
-        .args(["/F", "/IM", "winos.exe", "/IM", "winos-guard.exe"])
+        .args(["/F", "/IM", "winos-guard.exe"])
         .creation_flags(CREATE_NO_WINDOW)
         .output();
-    std::thread::sleep(std::time::Duration::from_millis(350));
+    std::thread::sleep(std::time::Duration::from_millis(150));
+    let _ = Command::new("taskkill.exe")
+        .args(["/F", "/IM", "winos.exe"])
+        .creation_flags(CREATE_NO_WINDOW)
+        .output();
+    std::thread::sleep(std::time::Duration::from_millis(500));
 }
 
 fn config_dir() -> Option<PathBuf> {
@@ -141,6 +146,34 @@ fn register_uninstall(dir: &Path, app_exe: &Path, uninst_exe: &Path, size_kb: u3
     res
 }
 
+fn write_retry(path: &Path, bytes: &[u8]) -> Result<(), String> {
+    for i in 0..10 {
+        match std::fs::write(path, bytes) {
+            Ok(()) => return Ok(()),
+            Err(e) if i < 9 => {
+                let _ = e;
+                std::thread::sleep(std::time::Duration::from_millis(300));
+            }
+            Err(e) => return Err(format!("Failed writing {}: {e}", path.display())),
+        }
+    }
+    unreachable!()
+}
+
+fn copy_retry(src: &Path, dst: &Path) -> Result<(), String> {
+    for i in 0..10 {
+        match std::fs::copy(src, dst) {
+            Ok(_) => return Ok(()),
+            Err(e) if i < 9 => {
+                let _ = e;
+                std::thread::sleep(std::time::Duration::from_millis(300));
+            }
+            Err(e) => return Err(format!("Failed writing {}: {e}", dst.display())),
+        }
+    }
+    unreachable!()
+}
+
 fn install() -> Result<(), String> {
     if payload::APP_BYTES.is_empty() || payload::GUARD_BYTES.is_empty() {
         return Err("Installer payload is empty. Build winos and winos-guard in release mode first.".into());
@@ -154,30 +187,42 @@ fn install() -> Result<(), String> {
     let guard_exe = dir.join("winos-guard.exe");
     let uninst_exe = dir.join("uninstall.exe");
 
-    std::fs::write(&app_exe, payload::APP_BYTES).map_err(|e| format!("Failed writing winos.exe: {e}"))?;
-    std::fs::write(&guard_exe, payload::GUARD_BYTES).map_err(|e| format!("Failed writing winos-guard.exe: {e}"))?;
+    write_retry(&app_exe, payload::APP_BYTES)?;
+    write_retry(&guard_exe, payload::GUARD_BYTES)?;
 
     let fonts_dir = dir.join("fonts");
     std::fs::create_dir_all(&fonts_dir).map_err(|e| format!("Cannot create {}: {e}", fonts_dir.display()))?;
     let mut font_bytes = 0usize;
     for (name, bytes) in payload::FONTS {
-        std::fs::write(fonts_dir.join(name), bytes).map_err(|e| format!("Failed writing font {name}: {e}"))?;
+        write_retry(&fonts_dir.join(name), bytes)?;
         font_bytes += bytes.len();
     }
 
     let self_exe = std::env::current_exe().map_err(|e| e.to_string())?;
     let same_path = self_exe.to_string_lossy().eq_ignore_ascii_case(&uninst_exe.to_string_lossy());
     if !same_path {
-        std::fs::copy(&self_exe, &uninst_exe).map_err(|e| format!("Failed writing uninstall.exe: {e}"))?;
+        copy_retry(&self_exe, &uninst_exe)?;
     }
 
     create_shortcuts(&app_exe, &dir);
     let size_kb = ((payload::APP_BYTES.len() + payload::GUARD_BYTES.len() + font_bytes) / 1024) as u32;
     register_uninstall(&dir, &app_exe, &uninst_exe, size_kb)?;
 
-    Command::new(&app_exe)
-        .current_dir(&dir)
-        .spawn()
+    const DETACHED_PROCESS: u32 = 0x0000_0008;
+    const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
+    const CREATE_BREAKAWAY_FROM_JOB: u32 = 0x0100_0000;
+    let base_flags = DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP | CREATE_NO_WINDOW;
+    let spawn_app = |flags: u32| {
+        Command::new(&app_exe)
+            .current_dir(&dir)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .creation_flags(flags)
+            .spawn()
+    };
+    spawn_app(base_flags | CREATE_BREAKAWAY_FROM_JOB)
+        .or_else(|_| spawn_app(base_flags))
         .map_err(|e| format!("Installed, but failed to launch WinOS: {e}"))?;
 
     Ok(())
@@ -234,11 +279,12 @@ fn uninstall(quiet: bool) -> Result<(), String> {
 fn main() {
     let args: Vec<String> = std::env::args().collect();
     let is_uninst = args.iter().any(|a| a.eq_ignore_ascii_case("--uninstall"));
-    let quiet = args.iter().any(|a| a.eq_ignore_ascii_case("--quiet"));
+    let quiet = args.iter().any(|a| a.eq_ignore_ascii_case("--quiet") || a.eq_ignore_ascii_case("/silent"));
     let res = if is_uninst { uninstall(quiet) } else { install() };
     if let Err(e) = res {
         if !quiet {
             msg_box(&e, "WinOS Setup", MB_OK | MB_ICONERROR);
         }
+        std::process::exit(1);
     }
 }

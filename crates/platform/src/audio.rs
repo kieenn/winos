@@ -11,6 +11,12 @@ use windows::Win32::Media::Audio::{
 };
 use windows::Win32::System::Com::{CoCreateInstance, CoInitializeEx, CoUninitialize, CLSCTX_ALL, COINIT_MULTITHREADED};
 
+const EVENT_CTX: windows::core::GUID = windows::core::GUID::from_u128(0x6d616377_696e_4f53_9a7c_57696e4f5356);
+
+fn is_our_context(ctx: &windows::core::GUID) -> bool {
+    *ctx == EVENT_CTX
+}
+
 static LEVEL: AtomicU32 = AtomicU32::new(0);
 static MUTED: AtomicBool = AtomicBool::new(false);
 static AVAILABLE: AtomicBool = AtomicBool::new(false);
@@ -143,7 +149,7 @@ pub struct Audio {
 
 #[implement(IAudioEndpointVolumeCallback)]
 struct VolCb {
-    notify: Box<dyn Fn() + Send + Sync>,
+    notify: Box<dyn Fn(bool) + Send + Sync>,
 }
 
 impl IAudioEndpointVolumeCallback_Impl for VolCb_Impl {
@@ -152,7 +158,7 @@ impl IAudioEndpointVolumeCallback_Impl for VolCb_Impl {
             let d = unsafe { &*pnotify };
             LEVEL.store(d.fMasterVolume.to_bits(), Ordering::Relaxed);
             MUTED.store(d.bMuted.as_bool(), Ordering::Relaxed);
-            (self.notify)();
+            (self.notify)(is_our_context(&d.guidEventContext));
         }
         Ok(())
     }
@@ -200,7 +206,7 @@ impl Drop for Attached {
     }
 }
 
-fn attach(enumerator: &IMMDeviceEnumerator, notify: &std::sync::Arc<dyn Fn() + Send + Sync>) -> Option<Attached> {
+fn attach(enumerator: &IMMDeviceEnumerator, notify: &std::sync::Arc<dyn Fn(bool) + Send + Sync>) -> Option<Attached> {
     unsafe {
         let default_dev = enumerator.GetDefaultAudioEndpoint(eRender, eConsole).ok();
         let default_id = default_dev.as_ref().and_then(read_id);
@@ -216,7 +222,7 @@ fn attach(enumerator: &IMMDeviceEnumerator, notify: &std::sync::Arc<dyn Fn() + S
         }
         let ep: IAudioEndpointVolume = device.Activate(CLSCTX_ALL, None).ok()?;
         let n = notify.clone();
-        let cb: IAudioEndpointVolumeCallback = VolCb { notify: Box::new(move || n()) }.into();
+        let cb: IAudioEndpointVolumeCallback = VolCb { notify: Box::new(move |ours| n(ours)) }.into();
         ep.RegisterControlChangeNotify(&cb).ok()?;
         if let Ok(v) = ep.GetMasterVolumeLevelScalar() {
             LEVEL.store(v.to_bits(), Ordering::Relaxed);
@@ -228,10 +234,10 @@ fn attach(enumerator: &IMMDeviceEnumerator, notify: &std::sync::Arc<dyn Fn() + S
     }
 }
 
-pub fn spawn(notify: impl Fn() + Send + Sync + 'static) -> Audio {
+pub fn spawn(notify: impl Fn(bool) + Send + Sync + 'static) -> Audio {
     let (tx, rx) = channel::<Cmd>();
     let tx_dev = tx.clone();
-    let notify: std::sync::Arc<dyn Fn() + Send + Sync> = std::sync::Arc::new(notify);
+    let notify: std::sync::Arc<dyn Fn(bool) + Send + Sync> = std::sync::Arc::new(notify);
     std::thread::spawn(move || unsafe {
         let com = CoInitializeEx(None, COINIT_MULTITHREADED).is_ok();
         let Ok(enumerator) = CoCreateInstance::<_, IMMDeviceEnumerator>(&MMDeviceEnumerator, None, CLSCTX_ALL) else {
@@ -245,33 +251,33 @@ pub fn spawn(notify: impl Fn() + Send + Sync + 'static) -> Audio {
         let _ = enumerator.RegisterEndpointNotificationCallback(&dev_cb);
         let mut at = attach(&enumerator, &notify);
         AVAILABLE.store(at.is_some(), Ordering::Relaxed);
-        notify();
+        notify(false);
         while let Ok(cmd) = rx.recv() {
             match cmd {
                 Cmd::Refresh => {
                     drop(at.take());
                     at = attach(&enumerator, &notify);
                     AVAILABLE.store(at.is_some(), Ordering::Relaxed);
-                    notify();
+                    notify(false);
                 }
                 Cmd::SetLevel(v) => {
                     if let Some(a) = &at {
                         let v = v.clamp(0.0, 1.0);
-                        let _ = a.ep.SetMasterVolumeLevelScalar(v, std::ptr::null());
+                        let _ = a.ep.SetMasterVolumeLevelScalar(v, &EVENT_CTX as *const windows::core::GUID);
                         if v > 0.0 && MUTED.load(Ordering::Relaxed) {
-                            let _ = a.ep.SetMute(false, std::ptr::null());
+                            let _ = a.ep.SetMute(false, &EVENT_CTX as *const windows::core::GUID);
                         }
                     }
                 }
                 Cmd::SetMuted(m) => {
                     if let Some(a) = &at {
-                        let _ = a.ep.SetMute(m, std::ptr::null());
+                        let _ = a.ep.SetMute(m, &EVENT_CTX as *const windows::core::GUID);
                     }
                 }
                 Cmd::ToggleMute => {
                     if let Some(a) = &at {
                         let now = a.ep.GetMute().map(|m| m.as_bool()).unwrap_or(false);
-                        let _ = a.ep.SetMute(!now, std::ptr::null());
+                        let _ = a.ep.SetMute(!now, &EVENT_CTX as *const windows::core::GUID);
                     }
                 }
                 Cmd::SetDefault(id) => {
@@ -279,7 +285,7 @@ pub fn spawn(notify: impl Fn() + Send + Sync + 'static) -> Audio {
                     drop(at.take());
                     at = attach(&enumerator, &notify);
                     AVAILABLE.store(at.is_some(), Ordering::Relaxed);
-                    notify();
+                    notify(false);
                 }
             }
         }
@@ -290,4 +296,16 @@ pub fn spawn(notify: impl Fn() + Send + Sync + 'static) -> Audio {
         }
     });
     Audio { commands: tx }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn event_context_matches_only_winos_guid() {
+        assert!(is_our_context(&EVENT_CTX));
+        assert!(!is_our_context(&windows::core::GUID::zeroed()));
+        assert!(!is_our_context(&windows::core::GUID::from_u128(1)));
+    }
 }

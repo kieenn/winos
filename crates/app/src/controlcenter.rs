@@ -1775,6 +1775,9 @@ unsafe extern "system" fn panel_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARA
         WM_MOUSEACTIVATE => LRESULT(MA_NOACTIVATE as isize),
         m if m == WM_CLOSE_CC => {
             close();
+            if !crate::docktray::forward_dismiss(wp, lp, None, Some(crate::docktray::ItemKind::Control)) {
+                crate::menubar::forward_dismiss(wp, lp, Some(crate::menubar::DISMISS_CTRL));
+            }
             LRESULT(0)
         }
         WM_LBUTTONDOWN => {
@@ -1879,7 +1882,7 @@ unsafe extern "system" fn panel_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARA
         }
         WM_LBUTTONUP => {
             let (x, y) = pxy(lp);
-            with(|c| {
+            let need_release = with(|c| {
                 let (slider, drag) = match c.panel.as_mut() {
                     Some(p) => (p.slider.take(), p.drag),
                     None => (None, None),
@@ -1889,15 +1892,12 @@ unsafe extern "system" fn panel_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARA
                         raindrop(&c.comp, &m.thumb, false);
                     }
                 }
-                if slider.is_some() || drag.is_some() {
-                    let _ = ReleaseCapture();
-                }
                 if drag.is_some() {
                     let _ = (x, y);
                     c.end_drag();
                 }
-                if c.panel.as_ref().is_some_and(|p| p.resize.is_some()) {
-                    let _ = ReleaseCapture();
+                let resizing = c.panel.as_ref().is_some_and(|p| p.resize.is_some());
+                if resizing {
                     c.end_resize();
                 }
                 if let Some(i) = c.pick_up.take() {
@@ -1905,7 +1905,12 @@ unsafe extern "system" fn panel_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARA
                         c.open_picker(i);
                     }
                 }
-            });
+                slider.is_some() || drag.is_some() || resizing
+            })
+            .unwrap_or(false);
+            if need_release {
+                let _ = ReleaseCapture();
+            }
             LRESULT(0)
         }
         WM_CAPTURECHANGED => {

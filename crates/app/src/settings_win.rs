@@ -539,7 +539,7 @@ impl Win {
             9 => (0.0, 60.0, " dp"),
             10 => (2.0, 10.0, ""),
             11 => (50.0, 200.0, "%"),
-            12 => (80.0, 130.0, "%"),
+            12 => (60.0, 130.0, "%"),
             13 => (0.0, 40.0, " dp"),
             20..=23 => (5.0, 180.0, " mnt"),
             24..=27 => (0.0, 60.0, " mnt"),
@@ -939,27 +939,48 @@ impl Win {
             Behavior::Smart => 2,
         };
         match page {
-            0 => vec![
-                (
-                    Some(prefs::tr("Sistem")),
-                    vec![
-                        RowDef::Toggle(prefs::tr("Jalankan saat login Windows"), s.autostart, Action::Autostart),
-                        RowDef::Toggle(prefs::tr("Sembunyikan taskbar Windows"), s.takeover, Action::Takeover),
-                        RowDef::Toggle("Hide desktop icons while WinOS runs", s.hide_desktop_icons, Action::HideIcons),
-                        RowDef::Toggle(prefs::tr("Selalu di atas jendela layar penuh"), s.above_fullscreen, Action::AboveFull),
-                        RowDef::Toggle("Auto Game Mode (pause heavy effects in fullscreen)", s.game_mode, Action::GameMode),
-                        RowDef::Toggle("Open WinOS Apps when pressing Windows key", s.win_start, Action::WinStart),
-                        RowDef::Toggle(prefs::tr("Pintasan cepat (Alt+` ganti jendela app)"), s.mac_shortcuts, Action::MacKeys),
-                    ],
-                ),
-                (
-                    Some(prefs::tr("Jendela")),
-                    vec![
-                        RowDef::Toggle(prefs::tr("Animasi jendela (minimize, tutup, buka)"), s.anim, Action::Anim),
-                        RowDef::Toggle(prefs::tr("Bayangan halus di bawah jendela aktif"), s.win_shadow, Action::WinShadow),
-                    ],
-                ),
-            ],
+            0 => {
+                let (u_lbl, u_btn) = match crate::updater::phase() {
+                    crate::updater::Phase::Idle => ("Current version", format!("v{} · Check", crate::updater::CURRENT)),
+                    crate::updater::Phase::Checking => ("Checking for updates…", "Checking…".to_string()),
+                    crate::updater::Phase::Latest => ("Up to date", format!("v{} · Check", crate::updater::CURRENT)),
+                    crate::updater::Phase::Available(r) => (
+                        "Update available",
+                        if crate::updater::installed() { format!("Install v{}", r.version) } else { format!("Get v{}", r.version) },
+                    ),
+                    crate::updater::Phase::Downloading(v) => ("Downloading update…", format!("v{v}…")),
+                    crate::updater::Phase::Failed(_) => ("Update check failed", "Retry".to_string()),
+                };
+                vec![
+                    (
+                        Some(prefs::tr("Sistem")),
+                        vec![
+                            RowDef::Toggle(prefs::tr("Jalankan saat login Windows"), s.autostart, Action::Autostart),
+                            RowDef::Toggle(prefs::tr("Sembunyikan taskbar Windows"), s.takeover, Action::Takeover),
+                            RowDef::Toggle("Hide desktop icons while WinOS runs", s.hide_desktop_icons, Action::HideIcons),
+                            RowDef::Toggle(prefs::tr("Selalu di atas jendela layar penuh"), s.above_fullscreen, Action::AboveFull),
+                            RowDef::Toggle("Auto Game Mode (pause heavy effects in fullscreen)", s.game_mode, Action::GameMode),
+                            RowDef::Toggle("Open WinOS Apps when pressing Windows key", s.win_start, Action::WinStart),
+                            RowDef::Toggle(prefs::tr("Pintasan cepat (Alt+` ganti jendela app)"), s.mac_shortcuts, Action::MacKeys),
+                        ],
+                    ),
+                    (
+                        Some(prefs::tr("Jendela")),
+                        vec![
+                            RowDef::Toggle(prefs::tr("Animasi jendela (minimize, tutup, buka)"), s.anim, Action::Anim),
+                            RowDef::Toggle(prefs::tr("Bayangan halus di bawah jendela aktif"), s.win_shadow, Action::WinShadow),
+                        ],
+                    ),
+                    (
+                        Some("Updates"),
+                        vec![
+                            RowDef::Toggle("Check for updates automatically", s.update_check, Action::UpdateCheck),
+                            RowDef::Pick(u_lbl, u_btn, Action::UpdateAct),
+                            RowDef::Pick("Release notes on GitHub", "Open".to_string(), Action::UpdateNotes),
+                        ],
+                    ),
+                ]
+            }
             1 => vec![
                 (
                     None,
@@ -1790,8 +1811,8 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
         }
         WM_LBUTTONUP => {
             let (x, y) = xy(lp);
-            let _ = ReleaseCapture();
             if with_win(|w| w.side_drag.take().is_some()).unwrap_or(false) {
+                let _ = ReleaseCapture();
                 with_win(|w| w.render());
                 return LRESULT(0);
             }
@@ -1808,6 +1829,7 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
                 w.hit(x, y)
             })
             .flatten();
+            let _ = ReleaseCapture();
             if !matches!(act, Some(Action::Search)) {
                 with_win(|w| {
                     if w.search_focus {

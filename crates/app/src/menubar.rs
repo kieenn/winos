@@ -53,6 +53,9 @@ const WIFI: u32 = 13;
 const BATT: u32 = 14;
 const STAGEI: u32 = 15;
 const TRAY: u32 = 16;
+pub(crate) const DISMISS_TRAY: u32 = TRAY;
+pub(crate) const DISMISS_CTRL: u32 = CTRL;
+pub(crate) const DISMISS_WIFI: u32 = WIFI;
 const NATIVE0: u32 = 50;
 const NATIVE_CMD: usize = 100_000;
 const TRAY_CMD: usize = 300_000;
@@ -403,8 +406,7 @@ fn create(comp: &Compositor, mon: nacre_core::display::Monitor) -> windows_core:
     let glass = prefs::apply(nacre_ui::glass::GlassParams::dark((10.0, 10.0), 0.0), &prefs::bar_look());
     let mut popup = Popup::new(comp, w!("AbraMenuBar"), Some(bar_proc), WINDOW_EX_STYLE(0), glass)?;
     let dpi = mon.scale() * prefs::ui_scale();
-    let notch_h = services::notch_on(area).map(|(_, _, h)| h as f32 / dpi);
-    let h = (notch_h.unwrap_or(26.0) * dpi).round() as i32;
+    let h = (28.0 * dpi).round() as i32;
     let tier = {
         let c = sys::conditions();
         if !c.transparency || c.battery_saver || c.remote_session { Tier::Solid } else { Tier::Full }
@@ -849,7 +851,7 @@ impl Bar {
         let (l, r) = lay::layout(self.screen.0 as f32, 6.0 * d, &left, &right, gap);
         self.left = l;
         self.right = r;
-        let want_h = services::notch_on(self.area).map(|(_, _, h)| h).unwrap_or((26.0 * d).round() as i32);
+        let want_h = (28.0 * d).round() as i32;
         if want_h != self.h {
             self.h = want_h;
             let _ = self.popup.set_rect(self.area.x, self.area.y, self.screen.0, self.h);
@@ -1451,6 +1453,8 @@ impl Bar {
         match id {
             TRAY => {
                 self.close_menu();
+                crate::netmenu::close();
+                crate::controlcenter::close();
                 if prefs::get().native_tray {
                     crate::traypopup::close();
                     shell::taskbar::peek_tray();
@@ -1460,6 +1464,8 @@ impl Bar {
             }
             CTRL => {
                 self.close_menu();
+                crate::netmenu::close();
+                crate::traypopup::close();
                 nacre_platform::wins::focus::dismiss_shell_flyout();
                 services::set_rail_area(Some(self.area));
                 crate::controlcenter::toggle(self.area.y + self.h);
@@ -1471,6 +1477,7 @@ impl Bar {
             }
             WIFI => {
                 crate::controlcenter::close();
+                crate::traypopup::close();
                 nacre_platform::wins::focus::dismiss_shell_flyout();
                 if let Some((x, _)) = self.rect_of(WIFI) {
                     crate::netmenu::show(&self.comp, crate::netmenu::Which::Wifi, crate::netmenu::Anchor::Below(self.area.x + x as i32, self.area.y + self.h), self.dpi);
@@ -1479,6 +1486,8 @@ impl Bar {
             BATT => launch::open("ms-settings:batterysaver"),
             CLOCK => {
                 crate::controlcenter::close();
+                crate::netmenu::close();
+                crate::traypopup::close();
                 shell::taskbar::peek_notifications();
             }
             _ => {}
@@ -1675,7 +1684,15 @@ unsafe extern "system" fn bar_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM)
             LRESULT(0)
         }
         MENU_CLOSE => {
-            with_bar_hwnd(hwnd, |b| b.close_menu());
+            let prev = with_bar_hwnd(hwnd, |b| {
+                let p = b.open;
+                b.close_menu();
+                p
+            })
+            .flatten();
+            if !forward_dismiss(wp, lp, prev) {
+                crate::docktray::forward_dismiss(wp, lp, None, None);
+            }
             LRESULT(0)
         }
         WM_NOTCH => {
@@ -1748,6 +1765,45 @@ unsafe extern "system" fn bar_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM)
         }
         _ => DefWindowProcW(hwnd, msg, wp, lp),
     }
+}
+
+pub(crate) fn forward_dismiss(wp: WPARAM, lp: LPARAM, skip_id: Option<u32>) -> bool {
+    let msg = wp.0 as u32;
+    if msg != WM_LBUTTONDOWN && msg != WM_RBUTTONDOWN {
+        return false;
+    }
+    let sx = (lp.0 as u32 & 0xFFFF) as u16 as i16 as i32;
+    let sy = ((lp.0 as u32 >> 16) & 0xFFFF) as u16 as i16 as i32;
+    let hit = BARS.with(|c| {
+        let Ok(list) = c.try_borrow() else { return None };
+        for b in list.iter() {
+            if !b.popup.is_visible() || b.smart_hidden || b.fullscreen {
+                continue;
+            }
+            if sx >= b.area.x && sx < b.area.x + b.screen.0 && sy >= b.area.y && sy < b.area.y + b.h {
+                return b.id_at((sx - b.area.x) as f32).map(|id| (b.popup.hwnd, id));
+            }
+        }
+        None
+    });
+    let Some((hwnd, id)) = hit else { return false };
+    if msg == WM_RBUTTONDOWN {
+        if id == TRAY {
+            with_bar_hwnd(hwnd, |b| b.close_menu());
+            crate::traypopup::close();
+            shell::taskbar::peek_tray();
+            return true;
+        }
+        return false;
+    }
+    if skip_id == Some(id) {
+        return true;
+    }
+    with_bar_hwnd(hwnd, |b| {
+        b.press_feedback();
+        b.click(id);
+    });
+    true
 }
 
 fn knock_out(data: &mut [u8], w: u32, h: u32, text: &nacre_platform::icons::Bitmap) {

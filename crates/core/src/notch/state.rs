@@ -174,22 +174,45 @@ pub struct Size {
     pub radius: f32,
 }
 
-pub const PEEK_GROW: (f32, f32) = (16.0, 4.0);
+pub const PEEK_GROW: (f32, f32) = (12.0, 2.0);
 
 pub fn size(l: Look, dpi: f32) -> Size {
-    let (mut w, mut h, mut r): (f32, f32, f32) = match l.view {
-        View::Rest => (132.0, 34.0, 17.0),
-        View::Compact(Activity::Lyrics) => (240.0, 34.0, 17.0),
-        View::Compact(Activity::Glance) => (168.0, 34.0, 17.0),
-        View::Compact(Activity::GlancePair) => (220.0, 34.0, 17.0),
-        View::Compact(Activity::Download) => (210.0, 38.0, 19.0),
-        View::Compact(Activity::Pill) => (220.0, 38.0, 19.0),
-        View::Compact(Activity::Player) => (330.0, 112.0, 26.0),
-        View::Compact(_) => (186.0, 34.0, 17.0),
-        View::Open(Tab::Play) => (350.0, 198.0, 26.0),
-        View::Open(Tab::Todo) => (350.0, todo_height(l.rows), 26.0),
-        View::Open(_) => (350.0, 198.0, 26.0),
-        View::Drop => (330.0, 132.0, 26.0),
+    size_for(l, dpi, false)
+}
+
+pub fn size_for(l: Look, dpi: f32, island: bool) -> Size {
+    let (mut w, mut h, mut r): (f32, f32, f32) = if island {
+        match l.view {
+            View::Rest => (126.0, 40.0, 20.0),
+            View::Compact(Activity::Lyrics) => (234.0, 40.0, 20.0),
+            View::Compact(Activity::Glance) => (168.0, 40.0, 20.0),
+            View::Compact(Activity::GlancePair) => (216.0, 40.0, 20.0),
+            View::Compact(Activity::Download) => (202.0, 44.0, 22.0),
+            View::Compact(Activity::Pill) => (220.0, 42.0, 21.0),
+            View::Compact(Activity::Player) => (222.0, 40.0, 20.0),
+            View::Compact(_) => (182.0, 40.0, 20.0),
+            View::Open(Tab::Play) if l.rows > 0 => (580.0, 218.0, 28.0),
+            View::Open(Tab::Play) => (368.0, 218.0, 28.0),
+            View::Open(Tab::Todo) => (368.0, todo_height(l.rows), 28.0),
+            View::Open(_) => (368.0, 218.0, 28.0),
+            View::Drop => (330.0, 132.0, 28.0),
+        }
+    } else {
+        match l.view {
+            View::Rest => (122.0, 44.0, 22.0),
+            View::Compact(Activity::Lyrics) => (238.0, 44.0, 22.0),
+            View::Compact(Activity::Glance) => (164.0, 44.0, 22.0),
+            View::Compact(Activity::GlancePair) => (212.0, 44.0, 22.0),
+            View::Compact(Activity::Download) => (202.0, 46.0, 23.0),
+            View::Compact(Activity::Pill) => (218.0, 44.0, 22.0),
+            View::Compact(Activity::Player) => (224.0, 44.0, 22.0),
+            View::Compact(_) => (180.0, 44.0, 22.0),
+            View::Open(Tab::Play) if l.rows > 0 => (580.0, 218.0, 28.0),
+            View::Open(Tab::Play) => (368.0, 218.0, 28.0),
+            View::Open(Tab::Todo) => (368.0, todo_height(l.rows), 28.0),
+            View::Open(_) => (368.0, 218.0, 28.0),
+            View::Drop => (330.0, 132.0, 26.0),
+        }
     };
     if l.peek && matches!(l.view, View::Rest | View::Compact(_)) {
         w += PEEK_GROW.0;
@@ -204,7 +227,7 @@ pub fn shadow(l: Look) -> (f32, f32, f32) {
     if strong {
         (18.0, 4.0, 0.34)
     } else {
-        (18.0, 4.0, 0.24)
+        (18.0, 4.0, 0.18)
     }
 }
 
@@ -298,24 +321,26 @@ mod tests {
     fn sizes_follow_the_view_and_peek_grows_only_when_collapsed() {
         let rest = size(look(Mode::Rest, None), 1.0);
         let peek = size(look(Mode::Peek, None), 1.0);
-        assert_eq!((rest.w, rest.h), (132.0, 34.0));
+        assert_eq!((rest.w, rest.h), (122.0, 44.0));
         assert_eq!((peek.w - rest.w, peek.h - rest.h), PEEK_GROW);
         let glance = size(look(Mode::Rest, Some(Activity::Glance)), 1.0);
-        assert!(glance.w > rest.w && glance.w < 240.0 && glance.h == rest.h, "sapaan & info sedikit lebih lebar dari notch kosong");
+        assert!(glance.w > rest.w && glance.w < 220.0 && glance.h == rest.h, "sapaan & info sedikit lebih lebar dari notch kosong");
         let pair = size(look(Mode::Rest, Some(Activity::GlancePair)), 1.0);
         assert!(pair.w > glance.w && pair.h == glance.h, "dua modul butuh Capsule lebih lebar");
         let player = size(look(Mode::Rest, Some(Activity::Player)), 1.0);
-        assert!(player.w > 300.0 && player.w < 360.0 && player.h > 80.0 && player.h < 214.0, "lebar: lebih kecil dari panel terbuka");
+        assert!(player.w > 200.0 && player.w < 250.0 && player.h == 44.0, "lebar: sejajar menu bar");
         let dl = size(look(Mode::Rest, Some(Activity::Download)), 1.0);
-        assert!(dl.h > rest.h && dl.h <= 40.0, "unduhan sedikit lebih tinggi untuk busur + angka");
+        assert!(dl.h > rest.h && dl.h <= 48.0, "unduhan sedikit lebih tinggi untuk busur + angka");
         let music = size(look(Mode::Rest, Some(Activity::Music)), 1.0);
         let lyr = size(look(Mode::Rest, Some(Activity::Lyrics)), 1.0);
         assert!(music.w > rest.w && music.h == rest.h);
-        assert!(lyr.w > music.w && lyr.h >= music.h && lyr.h < 40.0, "lirik ringkas: satu baris yang lebih lebar");
+        assert!(lyr.w > music.w && lyr.h == music.h, "lirik ringkas: satu baris sejajar menu bar");
         let open = size(look(Mode::Open(Tab::Play), Some(Activity::Music)), 1.0);
-        assert_eq!((open.w, open.h, open.radius), (350.0, 198.0, 26.0));
+        assert_eq!((open.w, open.h, open.radius), (368.0, 218.0, 28.0));
+        let open_lyrics = size(Look { rows: 1, ..look(Mode::Open(Tab::Play), Some(Activity::Music)) }, 1.0);
+        assert_eq!((open_lyrics.w, open_lyrics.h, open_lyrics.radius), (580.0, 218.0, 28.0));
         for t in Tab::ALL {
-            assert_eq!(size(look(Mode::Open(t), None), 1.0).w, 350.0);
+            assert_eq!(size(look(Mode::Open(t), None), 1.0).w, 368.0);
         }
         let few = size(Look { rows: 2, ..look(Mode::Open(Tab::Todo), None) }, 1.0);
         let many = size(Look { rows: 6, ..look(Mode::Open(Tab::Todo), None) }, 1.0);
@@ -323,7 +348,11 @@ mod tests {
         assert_eq!(few.h, 48.0 + 140.0 + 30.0);
         assert!(many.h > few.h && capped.h == todo_height(TODO_MAX_ROWS + 1) && capped.h <= 384.0);
         let b = size(look(Mode::Open(Tab::Play), None), 1.5);
-        assert_eq!((b.w, b.radius), (525.0, 39.0));
+        assert_eq!((b.w, b.radius), (552.0, 42.0));
+        let isl_rest = size_for(look(Mode::Rest, None), 1.0, true);
+        let isl_play = size_for(look(Mode::Rest, Some(Activity::Player)), 1.0, true);
+        assert_eq!((isl_rest.w, isl_rest.h, isl_rest.radius), (126.0, 40.0, 20.0));
+        assert_eq!((isl_play.w, isl_play.h, isl_play.radius), (222.0, 40.0, 20.0));
     }
 
     #[test]

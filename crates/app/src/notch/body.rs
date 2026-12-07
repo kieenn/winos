@@ -13,14 +13,16 @@ pub const ONYX: (u8, u8, u8) = (10, 10, 12);
 pub fn glass_params(radius: f32) -> GlassParams {
     let look = crate::prefs::look(crate::prefs::Role::Notch);
     let mut g = crate::prefs::apply(GlassParams::dark((10.0, 10.0), radius), &look);
+    let island = crate::prefs::get().notch_island;
     if is_black() {
-        g.tint = Color { A: 255, R: ONYX.0, G: ONYX.1, B: ONYX.2 };
-        g.solid = Color { A: 255, R: ONYX.0, G: ONYX.1, B: ONYX.2 };
+        let c = if island { Color { A: 255, R: 2, G: 2, B: 4 } } else { Color { A: 255, R: ONYX.0, G: ONYX.1, B: ONYX.2 } };
+        g.tint = c;
+        g.solid = c;
     } else {
         g.tint.A = g.tint.A.max(96);
     }
-    g.rim = if crate::prefs::get().notch_island {
-        Color { A: 36, R: 255, G: 255, B: 255 }
+    g.rim = if island {
+        Color { A: if is_black() { 14 } else { 36 }, R: 255, G: 255, B: 255 }
     } else {
         Color { A: 0, R: 255, G: 255, B: 255 }
     };
@@ -66,7 +68,7 @@ impl Body {
         root.Children()?.InsertAtTop(&stage)?;
         let mut panel = GlassPanel::new(comp, &stage, glass_params(15.0 * dpi))?;
         panel.set_tier(if is_black() { Tier::Solid } else { tier })?;
-        let ear = (13.0 * dpi).ceil();
+        let ear = (14.0 * dpi).ceil().max(5.0);
         let make_ear = |left: bool| -> windows_core::Result<(SpriteVisual, SpriteVisual, CompositionDrawingSurface)> {
             let b = ears::bitmap(ear as u32, ONYX, 255, left);
             let s = gfx.surface_from_bgra(b.w, b.h, &b.bgra)?;
@@ -151,7 +153,7 @@ impl Body {
     }
 
     pub fn remake_ears(&mut self, gfx: &Gfx, dpi: f32, tier: Tier) {
-        self.ear = (13.0 * dpi).ceil();
+        self.ear = (14.0 * dpi).ceil().max(5.0);
         self.top_over = 32.0 * dpi;
         for (i, left) in [true, false].into_iter().enumerate() {
             let b = ears::bitmap(self.ear as u32, ONYX, 255, left);
@@ -205,7 +207,7 @@ impl Body {
         for v in &self.ears {
             let _ = v.SetOpacity(ear_op);
         }
-        let _ = self.sheen.SetOpacity(if island { 1.0 } else { 0.0 });
+        let _ = self.sheen.SetOpacity(if island && !is_black() { 1.0 } else { 0.0 });
         let insets = (x0, (win.0 as f32 - (x0 + w)).max(0.0), (win.1 as f32 - h).max(0.0));
         match springy {
             None => {

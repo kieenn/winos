@@ -197,6 +197,7 @@ static QR_TEXT: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
 const WM_QUICKDONE: u32 = WM_APP + 96;
 const WM_SHOWQR: u32 = WM_APP + 97;
 const WM_SHELFICON: u32 = WM_APP + 98;
+const WM_SHELFPICK: u32 = WM_APP + 99;
 
 pub fn show_qr(text: &str) -> bool {
     let h = NOTCH_HWND.load(Ordering::Relaxed);
@@ -319,6 +320,8 @@ pub struct Notch {
     dur_ms: i64,
     pos_at: Instant,
     can_seek: bool,
+    can_prev: bool,
+    can_next: bool,
     art: Option<CompositionDrawingSurface>,
     tint: Option<[u8; 3]>,
     loopback: Option<Loopback>,
@@ -332,7 +335,9 @@ pub struct Notch {
     lyr_lrclib: bool,
     lyr_key: String,
     lyr_track: String,
+    lyr_no_dur: bool,
     lyr_idx: Option<usize>,
+    lyrics_panel: bool,
 
     shelf: nacre_core::notch::shelf::Shelf,
     shelf_icons: std::collections::HashMap<String, CompositionDrawingSurface>,
@@ -342,6 +347,7 @@ pub struct Notch {
     _drop_target: Option<windows::Win32::System::Ole::IDropTarget>,
     drop_zone: Option<usize>,
     pending: Vec<String>,
+    picking: bool,
     menu: Option<Menu>,
     menu_item: Option<usize>,
     privacy: (bool, bool),
@@ -437,7 +443,7 @@ impl Notch {
                 area,
                 mode: Mode::Rest,
                 look: rest,
-                size: state::size(rest, dpi),
+                size: state::size_for(rest, dpi, crate::prefs::get().notch_island),
                 first: true,
                 tracking: false,
                 hover_act: None,
@@ -468,6 +474,8 @@ impl Notch {
                 dur_ms: 0,
                 pos_at: Instant::now(),
                 can_seek: false,
+                can_prev: false,
+                can_next: false,
                 art: None,
                 tint: None,
                 loopback: None,
@@ -480,7 +488,9 @@ impl Notch {
                 lyr_lrclib: false,
                 lyr_key: String::new(),
                 lyr_track: String::new(),
+                lyr_no_dur: false,
                 lyr_idx: None,
+                lyrics_panel: true,
                 shelf: nacre_core::notch::shelf::Shelf::new(24),
                 shelf_icons: std::collections::HashMap::new(),
                 shelf_asked: std::collections::HashSet::new(),
@@ -489,6 +499,7 @@ impl Notch {
                 _drop_target: None,
                 drop_zone: None,
                 pending: Vec::new(),
+                picking: false,
                 menu: None,
                 menu_item: None,
                 privacy: (false, false),
@@ -962,6 +973,8 @@ impl Notch {
         let mut look = state::look(self.mode, state::activity(&self.live()));
         if self.mode == Mode::Open(Tab::Todo) {
             look.rows = crate::tasks::with(|l| l.tasks.len()).min(state::TODO_MAX_ROWS as usize) as u8 + u8::from(self.todo_edit.is_some());
+        } else if self.mode == Mode::Open(Tab::Play) {
+            look.rows = u8::from(self.lyrics_panel);
         }
         if look != self.look || self.first {
             self.transition(look);
@@ -996,6 +1009,9 @@ impl Notch {
         if view_changed && !first {
             let closing = matches!(old.view, View::Open(_) | View::Drop) && !matches!(new.view, View::Open(_) | View::Drop);
             self.retire_content(if closing { motion::CLOSE_FADE_MS } else { motion::SWAP_FADE_MS });
+            if closing {
+                nacre_platform::sys::trim_later(6_000);
+            }
         }
         self.apply_size(springy);
         self.render();
@@ -1007,15 +1023,20 @@ impl Notch {
 
     fn apply_size(&mut self, springy: Option<(f32, u32)>) {
         let (px0, pw, ph) = (self.x0(), self.size.w, self.size.h);
-        let mut z = state::size(self.look, self.dpi);
+        let island = crate::prefs::get().notch_island;
+        let mut z = state::size_for(self.look, self.dpi, island);
         z.radius *= crate::prefs::round(crate::prefs::Role::Notch);
         z.w = z.w.min(self.win.0 as f32 - 16.0 * self.dpi).max(z.h).round();
         z.h = z.h.round();
         let gap = island_gap(self.dpi);
         if gap > 0.0 {
-            z.radius = (z.h / 2.0).min(36.0 * self.dpi);
+            z.radius = if z.h < 54.0 * self.dpi {
+                z.h / 2.0
+            } else {
+                z.radius.min(28.0 * self.dpi)
+            };
         } else {
-            let cap = if z.h < 50.0 * self.dpi { 10.0 } else { 20.0 };
+            let cap = if z.h < 54.0 * self.dpi { 12.5 } else { 20.0 };
             z.radius = z.radius.min(cap * self.dpi);
         }
         ISLAND_GAP.store(gap.to_bits(), std::sync::atomic::Ordering::Relaxed);
@@ -1111,6 +1132,8 @@ impl Notch {
             pos_ms,
             dur_ms: self.dur_ms,
             can_seek: self.can_seek,
+            can_prev: self.can_prev,
+            can_next: self.can_next,
             art: self.art.as_ref().or(app_icon),
             tint: self.tint,
             drag: self.seek_drag.map(|(_, _, fr)| fr),
@@ -1125,6 +1148,7 @@ impl Notch {
             glance,
             media,
             lyrics,
+            lyrics_panel: self.lyrics_panel,
             shelf,
             drop_zone: self.drop_zone,
             drop_count,
@@ -1220,6 +1244,8 @@ impl Notch {
             self.dur_ms = s.duration_ms;
             self.pos_at = Instant::now();
             self.can_seek = s.can_seek;
+            self.can_prev = s.can_prev;
+            self.can_next = s.can_next;
             match s.art {
                 ArtUpdate::Unchanged => {}
                 ArtUpdate::None => {
@@ -1234,7 +1260,8 @@ impl Notch {
         }
         if changed {
             let track = if self.has_media { format!("{}\u{1}{}", self.title, self.artist) } else { String::new() };
-            if track != self.lyr_track {
+            let got_dur = self.has_media && self.dur_ms > 0 && self.lyr_no_dur && self.lyr_state == LyrState::Missing;
+            if track != self.lyr_track || got_dur {
                 self.lyr_track = track;
                 self.request_lyrics();
             }
@@ -1247,12 +1274,25 @@ impl Notch {
         self.lyr = None;
         self.lyr_idx = None;
         self.lyr_lrclib = false;
+        self.lyr_no_dur = false;
         if !self.has_media {
             self.lyr_state = LyrState::Idle;
             self.lyr_key.clear();
             return;
         }
         let (title, artist) = nacre_core::notch::lrclib::clean(&self.title, &self.artist);
+        if nacre_core::notch::lrclib::is_non_music(&self.title, &self.artist) || nacre_core::notch::lrclib::is_non_music(&title, &artist) {
+            self.lyr_state = LyrState::Missing;
+            self.lyr_key.clear();
+            return;
+        }
+        let Some(w) = &self.lyr_worker else {
+            self.lyr_track.clear();
+            self.lyr_state = LyrState::Idle;
+            self.lyr_key.clear();
+            return;
+        };
+        self.lyr_no_dur = self.dur_ms <= 0;
         let track = nacre_core::notch::lrclib::Track {
             title,
             artist,
@@ -1262,9 +1302,7 @@ impl Notch {
         self.lyr_key = nacre_core::notch::lrclib::cache_key(&track);
         self.lyr_state = LyrState::Loading;
         let online = crate::prefs::get().lyrics_online;
-        if let Some(w) = &self.lyr_worker {
-            let _ = w.requests.send(nacre_platform::lyrics::Request { track, online });
-        }
+        let _ = w.requests.send(nacre_platform::lyrics::Request { track, online });
     }
 
     fn on_lyrics(&mut self) {
@@ -1308,7 +1346,7 @@ impl Notch {
             self.lyr_idx = idx;
             if self.look.view == View::Compact(state::Activity::Lyrics) {
                 self.swap_lyric();
-            } else if self.mode == Mode::Open(Tab::Play) || self.look.view == View::Compact(state::Activity::Player) {
+            } else if (self.mode == Mode::Open(Tab::Play) && self.lyrics_panel) || self.look.view == View::Compact(state::Activity::Player) {
                 self.render();
                 if forward {
                     if let Some(sc) = &self.live_vis.lyric_scroll {
@@ -1457,6 +1495,7 @@ impl Notch {
             self.pos_at = Instant::now();
         }
         self.render();
+        self.sync_progress();
         self.schedule_lyric();
         true
     }
@@ -1780,7 +1819,7 @@ impl Notch {
         self.on_hover(-1.0, -1.0);
         self.tracking = false;
         kill(self.hwnd, T_DWELL);
-        if self.seek_drag.is_some() || self.menu.as_ref().is_some_and(|m| m.is_open()) {
+        if self.seek_drag.is_some() || self.picking || self.menu.as_ref().is_some_and(|m| m.is_open()) {
             return;
         }
         if matches!(self.mode, Mode::Open(_)) {
@@ -1805,7 +1844,7 @@ impl Notch {
             }
             let _ = windows::Win32::Graphics::Gdi::ScreenToClient(self.hwnd, &mut pt);
         }
-        self.on_media_button(pt.x as f32, pt.y as f32)
+        self.on_media_button(pt.x as f32, pt.y as f32 - island_gap(self.dpi))
     }
 
     fn on_click(&mut self, x: f32, y: f32) {
@@ -1854,7 +1893,31 @@ impl Notch {
                 self.shelf_asked.clear();
                 self.refresh();
             }
+            Action::ShelfPick => {
+                if !self.picking {
+                    self.picking = true;
+                    kill(self.hwnd, T_LEAVE);
+                    post_w(self.hwnd.0 as isize, WM_SHELFPICK, 0);
+                }
+            }
+            Action::ShelfPickSend => {
+                if !self.picking {
+                    self.picking = true;
+                    kill(self.hwnd, T_LEAVE);
+                    post_w(self.hwnd.0 as isize, WM_SHELFPICK, 1);
+                }
+            }
+            Action::ShelfSendAll => {
+                let paths: Vec<String> = self.shelf.items().iter().map(|i| i.path.clone()).collect();
+                if !paths.is_empty() {
+                    self.start_send(paths);
+                }
+            }
             Action::Tab(t) => self.dispatch(Event::SelectTab(t)),
+            Action::ToggleLyrics => {
+                self.lyrics_panel = !self.lyrics_panel;
+                self.refresh();
+            }
             Action::Settings => crate::settings_win::open(&self.paint.comp),
             Action::TimerToggle => {
                 if self.timer.phase == Phase::Running {
@@ -2253,9 +2316,12 @@ impl Notch {
     }
 
     fn pill_screen_rect(&self) -> (i32, i32, i32, i32) {
-        let base = state::size(state::look(Mode::Rest, None), self.dpi);
+        let island = crate::prefs::get().notch_island;
+        let base = state::size_for(state::look(Mode::Rest, None), self.dpi, island);
         let l = self.area.x + ((self.area.w as f32 - base.w) / 2.0) as i32;
-        (l, self.area.y, l + base.w as i32, self.area.y + (base.h + 4.0 * self.dpi) as i32)
+        let bh = base.h.round();
+        let bar_h = if island { (bh + 2.0 * island_gap(self.dpi)).min(50.0 * self.dpi) } else { bh };
+        (l, self.area.y, l + base.w.round() as i32, self.area.y + bar_h.round() as i32 + (4.0 * self.dpi) as i32)
     }
 
     fn place_strip(&self) {
@@ -2280,7 +2346,7 @@ impl Notch {
     }
 
     fn interacting(&self) -> bool {
-        self.tracking || matches!(self.mode, Mode::Open(_) | Mode::Drop) || self.grace || self.todo_edit.is_some()
+        self.tracking || matches!(self.mode, Mode::Open(_) | Mode::Drop) || self.grace || self.todo_edit.is_some() || self.picking
     }
 
     fn begin_edit(&mut self) {
@@ -2431,7 +2497,7 @@ impl Notch {
     fn set_reserved(&mut self, on: bool) {
         self.reserved = on;
         if on {
-            let strip = (34.0 * self.dpi).ceil() as i32;
+            let strip = (44.0 * self.dpi).ceil() as i32;
             let r = nacre_platform::shell::appbar::reserve_top(self.hwnd, self.area, strip);
             log::line("appbar", &format!("atas strip={strip} hasil={r:?}"));
         } else {
@@ -2445,6 +2511,7 @@ impl Notch {
         self.off = !s.notch_enabled;
         self.sync_workers();
         if !was_off && self.off {
+            self.paint.clear();
             nacre_platform::sys::trim_later(2000);
         }
         let rail_here = s.menubar && (s.rail_screen == nacre_core::display::Screen::All || nacre_platform::monitors::target(s.rail_screen).area == notch_monitor().area);
@@ -2781,7 +2848,10 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
         }
         WM_CAPTURECHANGED => {
             with(hwnd, |d| {
-                d.seek_drag = None;
+                if d.seek_drag.take().is_some() {
+                    d.sync_progress();
+                    d.render();
+                }
             });
             LRESULT(0)
         }
@@ -2878,6 +2948,37 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
             after_drop(&pending, wp.0);
             LRESULT(0)
         }
+        WM_SHELFPICK => {
+            let title = match crate::prefs::get().lang {
+                nacre_core::i18n::Lang::Id => "Pilih berkas",
+                nacre_core::i18n::Lang::En => "Choose files",
+                nacre_core::i18n::Lang::Es => "Elegir archivos",
+            };
+            let paths = nacre_platform::pick::open_files(title);
+            with(hwnd, |d| {
+                d.picking = false;
+                if !paths.is_empty() {
+                    if wp.0 == 1 {
+                        d.start_send(paths);
+                    } else {
+                        for p in &paths {
+                            d.shelf.add(p);
+                        }
+                        match d.mode {
+                            Mode::Open(Tab::Shelf) => d.refresh(),
+                            Mode::Open(_) => d.dispatch(Event::SelectTab(Tab::Shelf)),
+                            _ => {
+                                d.dispatch(Event::Click);
+                                d.dispatch(Event::SelectTab(Tab::Shelf));
+                            }
+                        }
+                    }
+                } else if !d.tracking && matches!(d.mode, Mode::Open(_)) {
+                    timer(hwnd, T_LEAVE, motion::LEAVE_GRACE_MS);
+                }
+            });
+            LRESULT(0)
+        }
         WM_RBUTTONUP => {
             let (x, y) = xy(lp);
             with(hwnd, |d| d.on_right_click(x, y));
@@ -2905,8 +3006,9 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
         }
         WM_LBUTTONUP => {
             let (x, y) = xy(lp);
-            let _ = windows::Win32::UI::Input::KeyboardAndMouse::ReleaseCapture();
-            if with(hwnd, |d| d.on_up()).unwrap_or(false) {
+            let sought = with(hwnd, |d| d.on_up()).unwrap_or(false);
+            if sought {
+                let _ = windows::Win32::UI::Input::KeyboardAndMouse::ReleaseCapture();
                 return LRESULT(0);
             }
             with(hwnd, |d| d.on_click(x, y));

@@ -38,10 +38,72 @@ pub fn encode(s: &str) -> String {
     out
 }
 
-const NOISE: [&str; 16] = [
-    "official", "video", "audio", "lyric", "lyrics", "visualizer", "visualiser", "mv", "m/v", "hd", "4k", "remaster", "remastered",
-    "explicit", "clean", "color coded",
+const NOISE: [&str; 21] = [
+    "official", "official mv", "music video", "lyric video", "video", "audio", "lyric", "lyrics", "visualizer", "visualiser", "mv", "m/v", "full hd", "hd", "4k", "remaster", "remastered",
+    "explicit", "clean", "color coded", "vietsub",
 ];
+
+fn fold_fancy_char(c: char) -> char {
+    let u = c as u32;
+    if (0x1D400..=0x1D6A3).contains(&u) {
+        let off = (u - 0x1D400) % 52;
+        return char::from_u32(if off < 26 { b'A' as u32 + off } else { b'a' as u32 + (off - 26) }).unwrap_or(c);
+    }
+    if (0x1D7CE..=0x1D7FF).contains(&u) {
+        return char::from_u32(b'0' as u32 + (u - 0x1D7CE) % 10).unwrap_or(c);
+    }
+    if (0xFF01..=0xFF5E).contains(&u) {
+        return char::from_u32(u - 0xFEE0).unwrap_or(c);
+    }
+    match u {
+        0x3000 => ' ',
+        0x2102 => 'C',
+        0x210B | 0x210C | 0x210D => 'H',
+        0x210E => 'h',
+        0x2110 | 0x2111 => 'I',
+        0x2112 => 'L',
+        0x2115 => 'N',
+        0x2119 => 'P',
+        0x211A => 'Q',
+        0x211B | 0x211C | 0x211D => 'R',
+        0x2124 => 'Z',
+        0x2128 => 'Z',
+        0x212C => 'B',
+        0x2130 => 'E',
+        0x2131 => 'F',
+        0x2133 => 'M',
+        _ => c,
+    }
+}
+
+pub fn fold_fancy_unicode(s: &str) -> String {
+    s.chars().map(fold_fancy_char).collect()
+}
+
+pub fn is_non_music(title: &str, artist: &str) -> bool {
+    let t = fold_fancy_unicode(title).trim().to_lowercase();
+    let a = fold_fancy_unicode(artist).trim().to_string();
+    if t.is_empty() {
+        return true;
+    }
+    a.is_empty()
+        && matches!(
+            t.as_str(),
+            "tiktok - make your day"
+                | "tiktok"
+                | "youtube"
+                | "youtube shorts"
+                | "facebook"
+                | "instagram"
+                | "twitch"
+                | "netflix"
+                | "google chrome"
+                | "microsoft edge"
+                | "firefox"
+                | "advertisement"
+                | "ad"
+        )
+}
 
 fn is_noise(inner: &str) -> bool {
     let l = inner.to_lowercase();
@@ -49,15 +111,18 @@ fn is_noise(inner: &str) -> bool {
 }
 
 pub fn clean(title: &str, artist: &str) -> (String, String) {
-    let mut artist = artist.trim().to_string();
-    for suffix in [" - Topic", "VEVO"] {
+    let mut artist = fold_fancy_unicode(artist).trim().to_string();
+    for suffix in [" - Topic", "VEVO", " Official", "Official", " Music", " Channel"] {
         if artist.len() > suffix.len() && artist.to_lowercase().ends_with(&suffix.to_lowercase()) {
             artist.truncate(artist.len() - suffix.len());
             artist = artist.trim().to_string();
         }
     }
+    let folded_title = fold_fancy_unicode(title);
+    let trimmed = folded_title.trim();
+    let base = trimmed.split_once('|').filter(|(l, _)| l.trim().chars().count() >= 2).map(|(l, _)| l.trim()).unwrap_or(trimmed);
     let mut t = String::new();
-    let mut rest = title.trim();
+    let mut rest = base;
     while let Some(i) = rest.find(['(', '[']) {
         let close = if rest.as_bytes()[i] == b'(' { ')' } else { ']' };
         match rest[i + 1..].find(close) {
@@ -79,8 +144,16 @@ pub fn clean(title: &str, artist: &str) -> (String, String) {
             if artist.is_empty() {
                 artist = l;
                 title = r;
-            } else if l.eq_ignore_ascii_case(&artist) {
-                title = r;
+            } else {
+                let (l_low, a_low) = (l.to_lowercase(), artist.to_lowercase());
+                if l_low == a_low {
+                    title = r;
+                } else if l_low.chars().count() >= 2 && (a_low.starts_with(&l_low) || l_low.starts_with(&a_low)) {
+                    title = r;
+                    if a_low.starts_with(&l_low) {
+                        artist = l;
+                    }
+                }
             }
             break;
         }
@@ -121,6 +194,23 @@ pub fn search_url(t: &Track) -> Option<String> {
     })
 }
 
+pub fn broad_search_url(t: &Track) -> Option<String> {
+    if t.title.trim().is_empty() {
+        return None;
+    }
+    let q = if t.artist.trim().is_empty() {
+        t.title.trim().to_string()
+    } else {
+        format!("{} {}", t.artist.trim(), t.title.trim())
+    };
+    Some(format!("{API}/search?q={}", encode(&q)))
+}
+
+pub fn title_search_url(t: &Track) -> Option<String> {
+    let title = t.title.trim();
+    (title.chars().count() >= 2).then(|| format!("{API}/search?track_name={}", encode(title)))
+}
+
 fn found(o: &Json) -> Option<(Found, Option<f64>)> {
     if !matches!(o, Json::Obj(_)) {
         return None;
@@ -151,6 +241,123 @@ pub fn pick_search(body: &str, duration_s: Option<u32>) -> Option<Found> {
                 (x * 1000.0) as i64
             }
             _ => 0,
+        };
+        let key = (f.synced.is_none(), diff);
+        if best.as_ref().is_none_or(|(_, k)| key < *k) {
+            best = Some((f, key));
+        }
+    }
+    best.map(|(f, _)| f)
+}
+
+fn norm_text(s: &str) -> String {
+    fold_fancy_unicode(s)
+        .to_lowercase()
+        .chars()
+        .map(|c| if c.is_alphanumeric() || c.is_whitespace() { c } else { ' ' })
+        .collect::<String>()
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+fn strip_lrc_timestamps(s: &str) -> String {
+    let parsed = super::lyrics::parse(s);
+    parsed.lines.into_iter().map(|l| l.text).collect::<Vec<_>>().join("\n")
+}
+
+pub fn pick_search_relaxed(body: &str, duration_s: Option<u32>) -> Option<Found> {
+    if let Some(f) = pick_search(body, duration_s) {
+        return Some(f);
+    }
+    let j = json::parse(body)?;
+    let mut best: Option<(Found, (bool, i64))> = None;
+    for o in j.as_arr()? {
+        let Some((f, d)) = found(o) else { continue };
+        let diff = match (duration_s, d) {
+            (Some(want), Some(have)) => {
+                let x = (have - want as f64).abs();
+                if x > 25.0 {
+                    continue;
+                }
+                (x * 1000.0) as i64
+            }
+            _ => 0,
+        };
+        let key = (f.synced.is_none(), diff);
+        if best.as_ref().is_none_or(|(_, k)| key < *k) {
+            best = Some((f, key));
+        }
+    }
+    best.map(|(f, _)| f)
+}
+
+pub fn pick_search_mv(body: &str, want: &Track) -> Option<Found> {
+    if let Some(f) = pick_search_relaxed(body, want.duration_s) {
+        return Some(f);
+    }
+    let want_t = norm_text(&want.title);
+    if want_t.chars().count() < 3 {
+        return None;
+    }
+    let want_a = norm_text(&want.artist);
+    let j = json::parse(body)?;
+    let mut best: Option<(Found, i64)> = None;
+    for o in j.as_arr()? {
+        let Some((f, d)) = found(o) else { continue };
+        let tn = norm_text(o.get("trackName").and_then(Json::as_str).unwrap_or(""));
+        if !(tn.contains(&want_t) || (tn.chars().count() >= 3 && want_t.contains(&tn))) {
+            continue;
+        }
+        if !want_a.is_empty() {
+            let an = norm_text(o.get("artistName").and_then(Json::as_str).unwrap_or(""));
+            if want_a.chars().count() < 2 || an.chars().count() < 2 || (!an.contains(&want_a) && !want_a.contains(&an)) {
+                continue;
+            }
+        }
+        let plain = f.plain.or_else(|| f.synced.as_deref().map(strip_lrc_timestamps)).filter(|s| !s.trim().is_empty());
+        if plain.is_none() && !f.instrumental {
+            continue;
+        }
+        let diff = match (want.duration_s, d) {
+            (Some(w), Some(h)) => ((h - w as f64).abs() * 1000.0) as i64,
+            _ => 0,
+        };
+        let out = Found { synced: None, plain, instrumental: f.instrumental };
+        if best.as_ref().is_none_or(|(_, k)| diff < *k) {
+            best = Some((out, diff));
+        }
+    }
+    best.map(|(f, _)| f)
+}
+
+pub fn pick_title_match(body: &str, want: &Track) -> Option<Found> {
+    let want_t = norm_text(&want.title);
+    if want_t.chars().count() < 3 {
+        return None;
+    }
+    let j = json::parse(body)?;
+    let mut best: Option<(Found, (bool, i64))> = None;
+    for o in j.as_arr()? {
+        let Some((f, d)) = found(o) else { continue };
+        let tn = norm_text(o.get("trackName").and_then(Json::as_str).unwrap_or(""));
+        let diff = match (want.duration_s, d) {
+            (Some(w), Some(h)) => {
+                if !(tn.contains(&want_t) || (tn.chars().count() >= 3 && want_t.contains(&tn))) {
+                    continue;
+                }
+                let x = (h - w as f64).abs();
+                if x > 20.0 {
+                    continue;
+                }
+                (x * 1000.0) as i64
+            }
+            _ => {
+                if tn != want_t {
+                    continue;
+                }
+                0
+            }
         };
         let key = (f.synced.is_none(), diff);
         if best.as_ref().is_none_or(|(_, k)| key < *k) {
@@ -228,6 +435,45 @@ mod tests {
         let inst = parse_get(r#"{"instrumental":true,"plainLyrics":null,"syncedLyrics":null}"#).unwrap();
         assert_eq!(inst.text(), "");
         assert_eq!(parse_get(r#"{"code":404,"name":"TrackNotFound"}"#), None);
+    }
+
+    #[test]
+    fn cleans_vietnamese_youtube_titles_and_builds_broad_search() {
+        assert_eq!(
+            clean("Hương Tràm - Ngốc 2 (Official MV)", "Hương Tràm Official"),
+            ("Ngốc 2".into(), "Hương Tràm".into())
+        );
+        assert_eq!(
+            clean("JEY B - TRỞ THÀNH NGƯỜI LẠ | OFFICIAL MV", "Jey B"),
+            ("TRỞ THÀNH NGƯỜI LẠ".into(), "Jey B".into())
+        );
+        let t = tr("Ngốc 2", "Hương Tràm", "", Some(301));
+        assert_eq!(
+            broad_search_url(&t).unwrap(),
+            "https://lrclib.net/api/search?q=H%C6%B0%C6%A1ng%20Tr%C3%A0m%20Ng%E1%BB%91c%202"
+        );
+        let loose = r#"[{"duration":312.0,"plainLyrics":"plain fallback","syncedLyrics":null}]"#;
+        assert_eq!(pick_search(loose, Some(301)), None);
+        assert_eq!(pick_search_relaxed(loose, Some(301)).unwrap().text(), "plain fallback");
+    }
+
+    #[test]
+    fn folds_mathematical_unicode_handles_mv_and_skips_non_music() {
+        assert_eq!(
+            clean("DICKSON - TÌNH YÊU KHÔNG THỂ PHÁ VỠ", "𝐷𝐼𝐶𝐾𝑆𝑂𝑁 𝑁𝐺𝑈𝑌𝐸𝑁"),
+            ("TÌNH YÊU KHÔNG THỂ PHÁ VỠ".into(), "DICKSON".into())
+        );
+        assert_eq!(
+            clean("HƯƠNG TRÀM - NGỐC 2 (Official MV)", "Hương Tràm Official"),
+            ("NGỐC 2".into(), "Hương Tràm".into())
+        );
+        assert!(is_non_music("TikTok - Make Your Day", ""));
+        assert!(!is_non_music("Clocks", "Coldplay"));
+        let mv_body = r#"[{"trackName":"Hãy Để Em Quên (Ngốc 2)","artistName":"Hương Tràm","duration":301.0,"syncedLyrics":"[00:10.00]Mưa buồn","plainLyrics":"Mưa buồn"}]"#;
+        let want = tr("Ngốc 2", "Hương Tràm", "", Some(440));
+        let found = pick_search_mv(mv_body, &want).unwrap();
+        assert_eq!(found.synced, None);
+        assert_eq!(found.plain.as_deref(), Some("Mưa buồn"));
     }
 
     #[test]
